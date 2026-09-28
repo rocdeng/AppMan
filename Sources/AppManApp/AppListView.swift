@@ -2646,7 +2646,7 @@ private struct AppCatalogTableView: NSViewRepresentable {
             button.appPath = app.path
             cell.addSubview(button)
             NSLayoutConstraint.activate([
-                button.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: AppTableColumnLayout.cellHorizontalPadding - 3),
+                button.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: AppTableColumnLayout.cellHorizontalPadding),
                 button.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor, constant: -AppTableColumnLayout.cellHorizontalPadding),
                 button.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
             ])
@@ -2665,7 +2665,7 @@ private struct AppCatalogTableView: NSViewRepresentable {
             button.appPath = app.path
             cell.addSubview(button)
             NSLayoutConstraint.activate([
-                button.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: AppTableColumnLayout.cellHorizontalPadding - 3),
+                button.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: AppTableColumnLayout.cellHorizontalPadding),
                 button.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor, constant: -AppTableColumnLayout.cellHorizontalPadding),
                 button.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
             ])

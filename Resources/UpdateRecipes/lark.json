@@ -1,7 +1,7 @@
 {
   "id": "com.electron.lark",
   "name": "Lark",
-  "recipePrompt": "这个规则用于识别 Lark。Lark 官方下载页不稳定暴露可比较的 macOS 客户端版本，且页面里可能有 Chromium/Electron 版本号，当前不自动抽取版本。",
+  "recipePrompt": "这个规则用于识别 Lark（飞书国际版）。官方版本接口是 https://www.larksuite.com/api/downloads，versions.MacOS_m1.download_link 形如 .../lark-version-sg/<hash>/Lark-darwin_arm64-8.0.3-signed.dmg，能拿到 8.0.3 这样的产品版本。但 Lark.app 的 CFBundleShortVersionString 写的是内嵌 Chromium 版本（131.0.6778.268），CFBundleVersion 是 6778.268，两者都无法与 8.0.3 比较——填上去只会永远显示「最新」。所以这里保持不抽取版本，等 AppMan 支持自定义版本来源后再接入上面的接口。",
   "match": {
     "bundleIdentifier": "com.electron.lark",
     "appName": "Lark",

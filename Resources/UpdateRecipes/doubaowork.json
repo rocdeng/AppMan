@@ -1,0 +1,22 @@
+{
+  "id": "com.work.pc.doubao",
+  "name": "DoubaoWork",
+  "recipePrompt": "这个规则用于检测豆包办公版 DoubaoWork（Bundle ID com.work.pc.doubao，区别于消费版 com.bot.pc.doubao）。App 内写死的配置接口是 https://www.doubao.com/service/settings/v3/?device_platform=web&brand=doubao&aid=582478（aid 582478 就是办公版自己用的），返回 data.settings.saman_update_address.version 即最新版本。正则必须锚定 saman_update_address 段，否则会抽到接口里大量实验配置的版本号。该接口给出的 mac dmg 是通用版 Doubao_universal_*.dmg，bundle ID 与办公版不同，因此不配置直链下载，只做版本检测并跳官网。",
+  "match": {
+    "bundleIdentifier": "com.work.pc.doubao",
+    "appName": "DoubaoWork",
+    "officialHost": "doubao.com"
+  },
+  "checks": [
+    {
+      "url": "https://www.doubao.com/service/settings/v3/?device_platform=web&brand=doubao&aid=582478",
+      "extract": {
+        "type": "regex",
+        "pattern": "\"saman_update_address\"\\s*:\\s*\\{[^}]*?\"version\"\\s*:\\s*\"([0-9]+(?:\\.[0-9]+){1,3})\"",
+        "versionGroup": 1
+      }
+    }
+  ],
+  "updatePageURL": "https://www.doubao.com/download/",
+  "download": null
+}

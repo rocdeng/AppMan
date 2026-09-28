@@ -1,0 +1,27 @@
+{
+  "id": "com.crisp.app",
+  "name": "Crisp",
+  "recipePrompt": "这个规则用于检测 Crisp（didriksg 开发的 macOS 显示器控制菜单栏工具，免费开源）。不要把它当成 crisp.chat 客服软件：App 二进制里带的赞助链接指向 github.com/sponsors/didriksg，官方发布源是 GitHub didriksg/Crisp releases，tag_name 形如 v1.6.0，去掉 v 即为版本；release 资产只有一个通用 Crisp.dmg。",
+  "match": {
+    "bundleIdentifier": "com.crisp.app",
+    "appName": "Crisp",
+    "officialHost": "github.com"
+  },
+  "checks": [
+    {
+      "url": "https://api.github.com/repos/didriksg/Crisp/releases/latest",
+      "extract": {
+        "type": "regex",
+        "pattern": "\"tag_name\"\\s*:\\s*\"v?([0-9]+(?:\\.[0-9A-Za-z]+){1,5})\"",
+        "versionGroup": 1
+      }
+    }
+  ],
+  "updatePageURL": "https://github.com/didriksg/Crisp/releases",
+  "download": {
+    "url": null,
+    "sourceURL": "https://api.github.com/repos/didriksg/Crisp/releases/latest",
+    "pattern": "\"browser_download_url\"\\s*:\\s*\"([^\"]*\\.dmg)\"",
+    "urlGroup": 1
+  }
+}

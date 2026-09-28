@@ -213,10 +213,11 @@ final class AppListViewModel: ObservableObject {
         tinyFishAPIKey = preferences.tinyFishAPIKey
         let loadedCachedApps = (try? appCache.load()) ?? []
         let cachedApps = Self.pruneExistingApps(loadedCachedApps, fileManager: fileManager)
-        if cachedApps.count != loadedCachedApps.count {
-            try? appCache.save(cachedApps)
+        let reconciledApps = Self.reconcileCachedUpdateStatuses(cachedApps)
+        if reconciledApps != loadedCachedApps {
+            try? appCache.save(reconciledApps)
         }
-        apps = Self.markIgnored(cachedApps, ignoredApps: ignoredApps)
+        apps = Self.markIgnored(reconciledApps, ignoredApps: ignoredApps)
     }
 
     func scan() async {
@@ -670,8 +671,9 @@ final class AppListViewModel: ObservableObject {
 
             updateProgressText = "正在保存安装包..."
             let destinationURL = try await Task.detached(priority: .userInitiated) {
+                let packageURL = try Self.validatedPackageURL(data: data, sourceURL: url)
                 let destinationURL = Self.uniqueDestinationURL(
-                    for: url,
+                    for: packageURL,
                     in: downloadsURL,
                     fileManager: fileManager
                 )
@@ -881,6 +883,27 @@ final class AppListViewModel: ObservableObject {
         )
     }
 
+    nonisolated private static func reconcileCachedUpdateStatuses(_ apps: [AppRecord]) -> [AppRecord] {
+        apps.map { app in
+            guard case let .updateAvailable(installedVersion, latestVersion) = app.updateStatus,
+                  let currentVersion = app.shortVersion,
+                  installedVersion != currentVersion else {
+                return app
+            }
+
+            var reconciledApp = app
+            if AppVersionComparator.isLatestVersion(latestVersion, newerThan: currentVersion) {
+                reconciledApp.updateStatus = .updateAvailable(
+                    installedVersion: currentVersion,
+                    latestVersion: latestVersion
+                )
+            } else {
+                reconciledApp.updateStatus = .upToDate
+            }
+            return reconciledApp
+        }
+    }
+
     nonisolated private static func preservingLastSuccessfulUpdateIfNeeded(
         previous: AppRecord,
         checked: AppRecord
@@ -910,6 +933,27 @@ final class AppListViewModel: ObservableObject {
 
     nonisolated private static func canAutomaticallyInstall(_ url: URL) -> Bool {
         ["dmg", "zip"].contains(url.pathExtension.lowercased())
+    }
+
+    nonisolated static func validatedPackageURL(data: Data, sourceURL: URL) throws -> URL {
+        let extensionName: String
+        if data.starts(with: Data([0x50, 0x4B])) {
+            extensionName = "zip"
+        } else if data.starts(with: Data("xar!".utf8)) {
+            extensionName = "pkg"
+        } else if let preview = String(data: data.prefix(512), encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased(),
+                  preview.hasPrefix("<!doctype html") || preview.hasPrefix("<html") {
+            throw DownloadedPackageError.invalidContentType
+        } else {
+            return sourceURL
+        }
+
+        guard sourceURL.pathExtension.isEmpty else {
+            return sourceURL
+        }
+        return sourceURL.appendingPathExtension(extensionName)
     }
 
     private func refreshInstalledApp(_ app: AppRecord) throws {
@@ -997,6 +1041,12 @@ final class AppListViewModel: ObservableObject {
         in directoryURL: URL,
         fileManager: FileManager
     ) -> URL? {
+        // Redirect-style download URLs such as VS Code's /stable have no
+        // reliable filename. Validate and name those responses after download
+        // instead of reusing an extensionless file with an unknown format.
+        guard !sourceURL.pathExtension.isEmpty else {
+            return nil
+        }
         let destinationURL = destinationURL(for: sourceURL, in: directoryURL)
         return fileManager.fileExists(atPath: destinationURL.path) ? destinationURL : nil
     }
@@ -1044,6 +1094,14 @@ private func streamDownloadData(
     }
 
     return try await singleDownloadData(from: url, reportProgress: reportProgress)
+}
+
+private enum DownloadedPackageError: LocalizedError {
+    case invalidContentType
+
+    var errorDescription: String? {
+        "下载地址返回的不是安装包"
+    }
 }
 
 struct DownloadByteRange: Equatable, Sendable {

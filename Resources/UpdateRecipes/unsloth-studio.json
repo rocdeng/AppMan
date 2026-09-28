@@ -1,7 +1,7 @@
 {
   "id": "ai.unsloth.studio",
   "name": "Unsloth Studio",
-  "recipePrompt": "这个规则用于识别 Unsloth Studio。官方文档页面混合包/依赖版本，当前未确认稳定桌面 app 更新接口，先不自动抽取版本。",
+  "recipePrompt": "这个规则用于识别 Unsloth Studio。这个 .app 只是安装脚本生成的启动器（Contents/MacOS/launch-studio 只有一行 exec ~/.local/share/unsloth/launch-studio.sh），它的 CFBundleShortVersionString 永远是 1.0，真正的 Studio 由 install.sh 装在 ~/.local/share/unsloth 下并自行升级。所以任何外部版本号都会比 1.0 大、导致永久提示更新，这里不抽取版本。",
   "match": {
     "bundleIdentifier": "ai.unsloth.studio",
     "appName": "Unsloth Studio",

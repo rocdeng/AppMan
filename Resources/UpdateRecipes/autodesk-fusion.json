@@ -1,13 +1,22 @@
 {
   "id": "com.autodesk.dls.streamer.scriptapp.Autodesk-Fusion",
   "name": "Autodesk Fusion",
-  "recipePrompt": "这个规则用于识别 Autodesk Fusion。官方入口是 autodesk.com/products/fusion-360/overview，但 Autodesk 使用在线安装器和登录/动态页面，公开页面不稳定暴露可直接比较的 macOS app 版本，当前不自动抽取版本。",
+  "recipePrompt": "这个规则用于检测 Autodesk Fusion。官网 fusion-360 页面是动态登录页，抽不到版本；真正可用的是 Fusion 在线部署清单 https://dl.appstreaming.autodesk.com/production/97e6dd95735340d6ad6e222a520454db/73e72ada57b7480280f7a6f4a289729f/full.json（本机 ~/Library/Application Support/Autodesk/webdeploy 里引用的就是这个地址），其中 build-version 形如 2705.1.25，与 App 的 CFBundleShortVersionString 同一体系，可直接比较。Fusion 由自带 streamer 自动升级，公开安装包只有不带版本的在线安装器 Fusion Client Downloader.dmg（bundle 与本 App 不同），所以只做版本检测、不配置直链下载。",
   "match": {
     "bundleIdentifier": "com.autodesk.dls.streamer.scriptapp.Autodesk-Fusion",
     "appName": "Autodesk Fusion",
     "officialHost": "autodesk.com"
   },
-  "checks": [],
+  "checks": [
+    {
+      "url": "https://dl.appstreaming.autodesk.com/production/97e6dd95735340d6ad6e222a520454db/73e72ada57b7480280f7a6f4a289729f/full.json",
+      "extract": {
+        "type": "regex",
+        "pattern": "\"build-version\"\\s*:\\s*\"([0-9]+(?:\\.[0-9]+){1,3})\"",
+        "versionGroup": 1
+      }
+    }
+  ],
   "updatePageURL": "https://www.autodesk.com/products/fusion-360/overview",
   "download": null
 }

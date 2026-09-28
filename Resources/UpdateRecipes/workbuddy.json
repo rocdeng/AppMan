@@ -1,0 +1,27 @@
+{
+  "id": "com.tencent.workbuddy.mac",
+  "name": "WorkBuddy",
+  "recipePrompt": "这个规则用于检测腾讯 WorkBuddy（CodeBuddy 团队版桌面端）。App 内 app.asar 写死的升级接口是 https://copilot.tencent.com/v2/update?platform=workbuddy-{os}-{arch}&version={ver}，x-user-id / x-tenant-id 可以留空。注意接口返回的是「从 version 参数出发的下一跳升级」，传太旧的版本（如 0.0.1）只会拿到中间版本 5.3.14，所以 URL 里固定用较新的基线 5.5.6；服务端返回的 productVersion 是 4 段（5.6.2.39298511），而 App 的 CFBundleShortVersionString 只有 3 段，正则必须只取前 3 段，否则会永远提示有更新。安装包是 zip 直链，bundle 匹配，可直接下载。",
+  "match": {
+    "bundleIdentifier": "com.tencent.workbuddy.mac",
+    "appName": "WorkBuddy",
+    "officialHost": "tencent.com"
+  },
+  "checks": [
+    {
+      "url": "https://copilot.tencent.com/v2/update?platform=workbuddy-darwin-arm64&version=5.5.6",
+      "extract": {
+        "type": "regex",
+        "pattern": "\"version\"\\s*:\\s*\"([0-9]+(?:\\.[0-9]+){2})(?:\\.[0-9]+)?\"",
+        "versionGroup": 1
+      }
+    }
+  ],
+  "updatePageURL": "https://copilot.tencent.com/",
+  "download": {
+    "url": null,
+    "sourceURL": "https://copilot.tencent.com/v2/update?platform=workbuddy-darwin-arm64&version=5.5.6",
+    "pattern": "\"url\"\\s*:\\s*\"([^\"]*WorkBuddy-darwin-arm64[^\"]*\\.zip)\"",
+    "urlGroup": 1
+  }
+}

@@ -447,16 +447,6 @@ public struct UpdateRecipeValidationService: Sendable {
             )
         }
 
-        guard PackageURLParser.isPackageURL(packageURL) else {
-            return UpdateRecipeValidationResult(
-                recipe: recipe,
-                latestVersion: release.latestVersion,
-                packageURL: packageURL,
-                downloadIsValid: false,
-                downloadValidationMessage: "抓取结果不是受支持的 DMG、PKG 或 ZIP 安装包"
-            )
-        }
-
         if Self.hasArchitectureConflict(packageURL) {
             return UpdateRecipeValidationResult(
                 recipe: recipe,
@@ -520,7 +510,7 @@ public struct UpdateRecipeValidationService: Sendable {
             }
 
             let finalURL = response.url ?? url
-            guard PackageURLParser.isPackageURL(url) || PackageURLParser.isPackageURL(finalURL) else {
+            guard PackageURLParser.isPackageURL(finalURL) else {
                 result = .failure(UpdateRecipeProbeError.redirectedToNonPackage(finalURL))
                 return
             }

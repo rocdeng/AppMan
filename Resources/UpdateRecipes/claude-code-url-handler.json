@@ -1,7 +1,7 @@
 {
   "id": "com.anthropic.claude-code-url-handler",
   "name": "Claude Code URL Handler",
-  "recipePrompt": "这个规则用于识别 Claude Code URL Handler。它是 Claude/Codex 工作流里的辅助 URL handler，不是独立面向用户发布的 app；当前不自动抽取版本。",
+  "recipePrompt": "这个规则用于识别 Claude Code URL Handler。它是 Claude Code 工作流生成的 URL scheme 处理器：整个 bundle 只有一个 Info.plist，连可执行文件都没有，CFBundleShortVersionString 为空、CFBundleVersion 固定 1.0，不随 Claude Code 版本变化，也不是独立发布的 app。任何外部版本号都会被判成更新，因此不抽取版本。",
   "match": {
     "bundleIdentifier": "com.anthropic.claude-code-url-handler",
     "appName": "Claude Code URL Handler",

@@ -1,7 +1,7 @@
 {
   "id": "com.netease.uuremote",
   "name": "UURemote",
-  "recipePrompt": "这个规则用于识别网易 UU 远程 macOS 客户端。官方 uuyc.163.com/download/ 页面通过 JSON-LD 和页面文本分别提供 macOS 版本与官方 gw_mac 下载入口；版本提取必须限定在 macOS 版客户端区块，不能误取 Windows 4.38.3。下载入口虽然是无扩展名重定向 URL，但由官方页面的 downloadUrl 提供，作为直接下载地址使用。",
+  "recipePrompt": "这个规则用于识别网易 UU 远程 macOS 客户端。官方 uuyc.163.com/download/ 页面提供 macOS 版本；真正的安装包必须使用官方 API https://api.nrd.nie.163.com/api/v1/release/dl/4?channel=gwqd，它会 302 到带版本号的 uuyc_<version>.pkg。不要使用 adl.netease.com/d/g/uuremote/c/gw_mac，这个地址返回的是 HTML 下载落地页，不是安装包。",
   "match": {
     "bundleIdentifier": "com.netease.uuremote",
     "appName": "UURemote",
@@ -19,9 +19,6 @@
   ],
   "updatePageURL": "https://uuyc.163.com/download/",
   "download": {
-    "url": null,
-    "sourceURL": "https://uuyc.163.com/download/",
-    "pattern": "\\\"downloadUrl\\\":\\\"(https://adl\\.netease\\.com/d/g/uuremote/c/gw_mac)\\\"",
-    "urlGroup": 1
+    "url": "https://api.nrd.nie.163.com/api/v1/release/dl/4?channel=gwqd"
   }
 }

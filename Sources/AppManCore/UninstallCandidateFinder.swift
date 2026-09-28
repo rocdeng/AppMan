@@ -33,6 +33,7 @@ public enum UninstallCandidateKind: String, Equatable, Sendable {
     case applicationScript
     case container
     case groupContainer
+    case sharedFileList
     case log
     case savedState
     case installer
@@ -56,6 +57,8 @@ public enum UninstallCandidateKind: String, Equatable, Sendable {
             return "容器数据"
         case .groupContainer:
             return "共享容器"
+        case .sharedFileList:
+            return "共享文件列表"
         case .log:
             return "日志"
         case .savedState:
@@ -88,6 +91,7 @@ public struct UninstallCandidateFinder: Sendable {
         let names = searchNames(for: app)
         let bundleIdentifier = app.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines)
         let bundleIdentifiers = relatedBundleIdentifiers(for: app.path, mainBundleIdentifier: bundleIdentifier)
+        let matchingNames = names + bundleIdentifiers + vendorNames(for: bundleIdentifier)
         var candidates: [UninstallCandidate] = []
         var seenPaths = Set<String>()
 
@@ -102,21 +106,27 @@ public struct UninstallCandidateFinder: Sendable {
 
         appendMatchingChildren(
             in: libraryDirectory.appendingPathComponent("Application Support", isDirectory: true),
-            matching: names + bundleIdentifiers,
+            matching: matchingNames,
             kind: .applicationSupport,
+            candidates: &candidates,
+            seenPaths: &seenPaths
+        )
+        appendMatchingSharedFileLists(
+            in: libraryDirectory.appendingPathComponent("Application Support/com.apple.sharedfilelist", isDirectory: true),
+            matchingBundleIdentifiers: bundleIdentifiers,
             candidates: &candidates,
             seenPaths: &seenPaths
         )
         appendMatchingChildren(
             in: libraryDirectory.appendingPathComponent("Caches", isDirectory: true),
-            matching: names + bundleIdentifiers,
+            matching: matchingNames,
             kind: .cache,
             candidates: &candidates,
             seenPaths: &seenPaths
         )
         appendMatchingChildren(
             in: libraryDirectory.appendingPathComponent("HTTPStorages", isDirectory: true),
-            matching: names + bundleIdentifiers,
+            matching: matchingNames,
             kind: .httpStorage,
             candidates: &candidates,
             seenPaths: &seenPaths
@@ -132,7 +142,7 @@ public struct UninstallCandidateFinder: Sendable {
         }
         appendMatchingChildren(
             in: libraryDirectory.appendingPathComponent("Containers", isDirectory: true),
-            matching: names + bundleIdentifiers,
+            matching: matchingNames,
             kind: .container,
             candidates: &candidates,
             seenPaths: &seenPaths
@@ -146,7 +156,7 @@ public struct UninstallCandidateFinder: Sendable {
         )
         appendMatchingChildren(
             in: libraryDirectory.appendingPathComponent("Logs", isDirectory: true),
-            matching: names + bundleIdentifiers,
+            matching: matchingNames,
             kind: .log,
             candidates: &candidates,
             seenPaths: &seenPaths
@@ -154,7 +164,7 @@ public struct UninstallCandidateFinder: Sendable {
 
         appendMatchingChildren(
             in: libraryDirectory.appendingPathComponent("Preferences", isDirectory: true),
-            matching: names + bundleIdentifiers,
+            matching: matchingNames,
             kind: .preferences,
             candidates: &candidates,
             seenPaths: &seenPaths
@@ -185,6 +195,20 @@ public struct UninstallCandidateFinder: Sendable {
         var values = [app.name]
         values.append(app.path.deletingPathExtension().lastPathComponent)
         return Array(Set(values.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }))
+    }
+
+    private func vendorNames(for bundleIdentifier: String?) -> [String] {
+        guard let bundleIdentifier else {
+            return []
+        }
+
+        let components = bundleIdentifier.split(separator: ".").map(String.init)
+        guard components.count >= 2 else {
+            return []
+        }
+
+        let vendorName = components[1]
+        return vendorName.count >= 4 ? [vendorName] : []
     }
 
     private func relatedBundleIdentifiers(
@@ -277,6 +301,72 @@ public struct UninstallCandidateFinder: Sendable {
         }
     }
 
+    private func appendMatchingSharedFileLists(
+        in directory: URL,
+        matchingBundleIdentifiers: [String],
+        candidates: inout [UninstallCandidate],
+        seenPaths: inout Set<String>
+    ) {
+        guard !matchingBundleIdentifiers.isEmpty else {
+            return
+        }
+
+        let sharedFileListExtensions: Set<String> = ["sfl", "sfl2", "sfl3", "sfl4"]
+        let recentDocumentsDirectory = directory.appendingPathComponent(
+            "com.apple.LSSharedFileList.ApplicationRecentDocuments",
+            isDirectory: true
+        )
+
+        // macOS may omit entries from a FileManager enumeration of this protected
+        // directory. Try the canonical Bundle ID paths first, then scan as a fallback.
+        for bundleIdentifier in matchingBundleIdentifiers {
+            for fileExtension in sharedFileListExtensions {
+                let url = recentDocumentsDirectory.appendingPathComponent(
+                    "\(bundleIdentifier).\(fileExtension)",
+                    isDirectory: false
+                )
+                appendCandidate(
+                    at: url,
+                    name: url.lastPathComponent,
+                    kind: .sharedFileList,
+                    candidates: &candidates,
+                    seenPaths: &seenPaths
+                )
+            }
+        }
+
+        guard let enumerator = FileManager.default.enumerator(
+            at: directory,
+            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return
+        }
+
+        let bundleIdentifierSet = Set(matchingBundleIdentifiers.map { $0.localizedLowercase })
+
+        for case let url as URL in enumerator {
+            guard sharedFileListExtensions.contains(url.pathExtension.localizedLowercase),
+                  let values = try? url.resourceValues(forKeys: [.isRegularFileKey]),
+                  values.isRegularFile == true else {
+                continue
+            }
+
+            let fileBaseName = url.deletingPathExtension().lastPathComponent.localizedLowercase
+            guard bundleIdentifierSet.contains(fileBaseName) else {
+                continue
+            }
+
+            appendCandidate(
+                at: url,
+                name: url.lastPathComponent,
+                kind: .sharedFileList,
+                candidates: &candidates,
+                seenPaths: &seenPaths
+            )
+        }
+    }
+
     private func appendCandidate(
         at url: URL,
         name: String,
@@ -305,12 +395,23 @@ public struct UninstallCandidateFinder: Sendable {
         let normalizedValue = value.localizedLowercase
         return names.contains { name in
             let normalizedName = name.localizedLowercase
-            let nameComponents = normalizedName
-                .split { !$0.isLetter && !$0.isNumber }
-                .map(String.init)
+            if looksLikeBundleIdentifier(normalizedValue),
+               !looksLikeBundleIdentifier(normalizedName),
+               normalizedValue != normalizedName {
+                return false
+            }
             return normalizedValue == normalizedName
                 || containsNameWithBoundaries(normalizedName, in: normalizedValue)
-                || (normalizedValue.count >= 4 && nameComponents.contains(normalizedValue))
+        }
+    }
+
+    private func looksLikeBundleIdentifier(_ value: String) -> Bool {
+        let components = value.split(separator: ".", omittingEmptySubsequences: false)
+        guard components.count >= 3 else {
+            return false
+        }
+        return components.allSatisfy { component in
+            !component.isEmpty && component.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" }
         }
     }
 

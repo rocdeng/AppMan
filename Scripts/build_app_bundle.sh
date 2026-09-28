@@ -3,18 +3,41 @@ set -euo pipefail
 
 project_root="$(cd "$(dirname "$0")/.." && pwd)"
 bundle_dir="$project_root/.build/AppMan.app"
+scratch_dir="$project_root/.build/app-bundle-swiftpm"
 contents_dir="$bundle_dir/Contents"
 macos_dir="$contents_dir/MacOS"
 resources_dir="$contents_dir/Resources"
 plist_file="$contents_dir/Info.plist"
 icon_file="$project_root/Resources/AppIcon/Icon.icns"
 recipes_dir="$project_root/Resources/UpdateRecipes"
+sdk_path="$(xcrun --sdk macosx --show-sdk-path)"
+signing_identity="AppMan Local Code Signing"
+signing_keychain="$HOME/Library/Keychains/login.keychain-db"
 
-swift build
-bin_path="$(swift build --show-bin-path)"
+timestamp="$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$scratch_dir/clang-module-cache" "$scratch_dir/swiftpm-module-cache"
+CLANG_MODULE_CACHE_PATH="$scratch_dir/clang-module-cache" \
+SWIFTPM_MODULECACHE_OVERRIDE="$scratch_dir/swiftpm-module-cache" \
+xcrun swift build \
+  --disable-sandbox \
+  --configuration release \
+  --build-system native \
+  --sdk "$sdk_path" \
+  --scratch-path "$scratch_dir"
+bin_path="$(
+  CLANG_MODULE_CACHE_PATH="$scratch_dir/clang-module-cache" \
+  SWIFTPM_MODULECACHE_OVERRIDE="$scratch_dir/swiftpm-module-cache" \
+  xcrun swift build \
+    --disable-sandbox \
+    --configuration release \
+    --build-system native \
+    --sdk "$sdk_path" \
+    --scratch-path "$scratch_dir" \
+    --show-bin-path
+)"
 
 if [[ -e "$bundle_dir" ]]; then
-  mv "$bundle_dir" "$HOME/.Trash/AppMan-build-$(date +%Y%m%d-%H%M%S).app"
+  mv "$bundle_dir" "$HOME/.Trash/AppMan-build-$timestamp.app"
 fi
 mkdir -p "$macos_dir" "$resources_dir"
 
@@ -50,11 +73,14 @@ cat > "$plist_file" <<'PLIST'
 </plist>
 PLIST
 
-signing_identity="$(security find-identity -v -p codesigning | sed -n 's/.*"\(Apple Development:[^"]*\)".*/\1/p' | head -n 1)"
-if [[ -n "$signing_identity" ]]; then
-  codesign --force --deep --sign "$signing_identity" --identifier com.dengpeng.AppMan "$bundle_dir"
-else
-  codesign --force --deep --sign - --identifier com.dengpeng.AppMan "$bundle_dir"
+if ! security find-identity -v -p codesigning "$signing_keychain" | grep -Fq "\"$signing_identity\""; then
+  echo "钥匙串中没有固定签名身份：$signing_identity" >&2
+  echo "请先运行：./Scripts/setup_local_signing.sh" >&2
+  exit 1
 fi
+
+codesign --force --deep --sign "$signing_identity" --keychain "$signing_keychain" --timestamp=none \
+  --identifier com.dengpeng.AppMan "$bundle_dir"
+codesign --verify --deep --strict --verbose=2 "$bundle_dir"
 
 echo "$bundle_dir"

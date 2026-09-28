@@ -44,6 +44,24 @@ final class UpdateRecipeValidationServiceTests: XCTestCase {
         XCTAssertEqual(result.downloadValidationMessage, "已获取最新版本，但未抓取到安装包地址")
     }
 
+    func testValidationProbesExtensionlessRedirectDownload() throws {
+        let checkURL = URL(string: "https://example.com/releases")!
+        let downloadURL = URL(string: "https://example.com/latest/stable")!
+        let recipe = makeRecipe(checkURL: checkURL, downloadURL: downloadURL)
+        let service = UpdateRecipeValidationService(
+            recipeStore: StubRecipeStore(recipes: [recipe]),
+            fetchData: { _ in Data("Latest version 2.0".utf8) },
+            probeDownload: { url in
+                XCTAssertEqual(url, downloadURL)
+                return "HTTP 200，已跟随重定向"
+            }
+        )
+
+        let result = try service.validate(app: makeApp(), recipe: recipe)
+        XCTAssertTrue(result.downloadIsValid)
+        XCTAssertEqual(result.packageURL, downloadURL)
+    }
+
     private func makeRecipe(checkURL: URL, downloadURL: URL?) -> UpdateRecipe {
         UpdateRecipe(
             id: "com.example.App",

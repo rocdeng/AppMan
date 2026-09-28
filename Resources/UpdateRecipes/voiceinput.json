@@ -1,7 +1,7 @@
 {
   "id": "com.voiceinput.app",
   "name": "VoiceInput",
-  "recipePrompt": "这个规则用于识别 VoiceInput。当前搜索结果可能命中 Typeless/OpenTypeless 的榜单页而非真实 app 官网，先不自动抽取版本。",
+  "recipePrompt": "这个规则用于识别 VoiceInput（本机 Swift 小工具）。二进制里唯一的外部地址是 api.openai.com/v1，没有任何发布或更新源；公开搜索会命中 Typeless/OpenTypeless 之类的榜单页而不是本 app。当前不抽取版本。",
   "match": {
     "bundleIdentifier": "com.voiceinput.app",
     "appName": "VoiceInput",

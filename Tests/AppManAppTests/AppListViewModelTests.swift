@@ -317,6 +317,36 @@ final class AppListViewModelTests: XCTestCase {
         XCTAssertTrue(AppListViewModel.shouldDownloadPackage(for: app))
     }
 
+    func testDownloadedXarPackageAddsPkgExtensionToExtensionlessURL() throws {
+        let sourceURL = URL(string: "https://example.com/download/4")!
+
+        let packageURL = try AppListViewModel.validatedPackageURL(
+            data: Data("xar!package".utf8),
+            sourceURL: sourceURL
+        )
+
+        XCTAssertEqual(packageURL, URL(string: "https://example.com/download/4.pkg"))
+    }
+
+    func testDownloadedHTMLIsRejectedAsPackage() {
+        let sourceURL = URL(string: "https://example.com/gw_mac")!
+
+        XCTAssertThrowsError(try AppListViewModel.validatedPackageURL(
+            data: Data("\n<!DOCTYPE html><html></html>".utf8),
+            sourceURL: sourceURL
+        ))
+    }
+
+    func testDownloadedZipFromExtensionlessURLGetsUsableFilename() throws {
+        let sourceURL = URL(string: "https://example.com/stable")!
+        let packageURL = try AppListViewModel.validatedPackageURL(
+            data: Data([0x50, 0x4B, 0x03, 0x04]),
+            sourceURL: sourceURL
+        )
+
+        XCTAssertEqual(packageURL.lastPathComponent, "stable.zip")
+    }
+
     func testWebUpdateURLFallsBackToOpeningURL() {
         let app = AppRecord(
             id: "net.freemacsoft.AppCleaner",

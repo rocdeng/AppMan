@@ -13,6 +13,8 @@ icon_file="$project_root/Resources/AppIcon/Icon.icns"
 recipes_dir="$project_root/Resources/UpdateRecipes"
 release_dir="$project_root/dist"
 archive_file="$release_dir/AppMan-macOS-Intel-x86_64.zip"
+signing_identity="AppMan Local Code Signing"
+signing_keychain="$real_home/Library/Keychains/login.keychain-db"
 export HOME="$scratch_dir/home"
 export CLANG_MODULE_CACHE_PATH="$scratch_dir/clang-module-cache"
 export SWIFTPM_MODULECACHE_OVERRIDE="$scratch_dir/clang-module-cache"
@@ -71,14 +73,14 @@ cat > "$plist_file" <<'PLIST'
 </plist>
 PLIST
 
-signing_identity="$(security find-identity -v -p codesigning | sed -n 's/.*"\(Apple Development:[^"]*\)".*/\1/p' | head -n 1)"
-if [[ -n "$signing_identity" ]]; then
-    codesign --force --deep --sign "$signing_identity" \
-        --identifier com.dengpeng.AppMan "$bundle_dir"
-else
-    codesign --force --deep --sign - \
-        --identifier com.dengpeng.AppMan "$bundle_dir"
+if ! security find-identity -v -p codesigning "$signing_keychain" | grep -Fq "\"$signing_identity\""; then
+    echo "钥匙串中没有固定签名身份：$signing_identity" >&2
+    echo "请先运行：./Scripts/setup_local_signing.sh" >&2
+    exit 1
 fi
+
+codesign --force --deep --sign "$signing_identity" --keychain "$signing_keychain" --timestamp=none \
+    --identifier com.dengpeng.AppMan "$bundle_dir"
 
 codesign --verify --deep --strict "$bundle_dir"
 ditto -c -k --sequesterRsrc --keepParent "$bundle_dir" "$archive_file"

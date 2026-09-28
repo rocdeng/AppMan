@@ -1,0 +1,27 @@
+{
+  "id": "com.amazon.codewhisperer",
+  "name": "Kiro CLI",
+  "recipePrompt": "这个规则用于检测 Kiro CLI（旧名 Amazon Q / CodeWhisperer，Bundle ID 仍是 com.amazon.codewhisperer）。App 内 Contents/Resources/manifest.json 的 version 就是已装版本，官方 feed 是 prod.download.cli.kiro.dev/stable/index.json：versions 数组按新到旧排列，只有版本条目带 version 字段，packages 子对象不带，所以正则只会命中版本号。安装包用官方 stable/latest 固定路径的通用 dmg，文件名带空格必须写成 %20。",
+  "match": {
+    "bundleIdentifier": "com.amazon.codewhisperer",
+    "appName": "Kiro CLI",
+    "officialHost": "kiro.dev"
+  },
+  "checks": [
+    {
+      "url": "https://prod.download.cli.kiro.dev/stable/index.json",
+      "extract": {
+        "type": "regex",
+        "pattern": "\"version\"\\s*:\\s*\"([0-9]+(?:\\.[0-9]+){1,3})\"",
+        "versionGroup": 1
+      }
+    }
+  ],
+  "updatePageURL": "https://kiro.dev/downloads/",
+  "download": {
+    "url": "https://prod.download.cli.kiro.dev/stable/latest/Kiro%20CLI.dmg",
+    "sourceURL": null,
+    "pattern": null,
+    "urlGroup": null
+  }
+}

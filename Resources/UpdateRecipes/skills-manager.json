@@ -1,13 +1,27 @@
 {
   "id": "com.agentskills.desktop",
   "name": "skills-manager",
-  "recipePrompt": "这个规则用于识别本机 skills-manager。当前未确认公开官方更新接口，搜索结果曾误命中 Microsoft Store 页面，先不自动抽取版本。",
+  "recipePrompt": "这个规则用于检测 skills-manager（Tauri 应用）。它的 CLI 二进制里写死了 https://api.github.com/repos/xingkongliang/skills-manager/releases/latest，所以官方发布源就是这个仓库，tag_name 形如 v1.40.0。release 资产覆盖多平台，macOS 只认 skills-manager_<version>_aarch64.dmg（另有 _x64.dmg 与 .app.tar.gz 更新包），当前 Apple Silicon 取 aarch64。早先的通用搜索会误命中 Microsoft Store 页面，不要再依赖搜索。",
   "match": {
     "bundleIdentifier": "com.agentskills.desktop",
     "appName": "skills-manager",
-    "officialHost": null
+    "officialHost": "github.com"
   },
-  "checks": [],
-  "updatePageURL": null,
-  "download": null
+  "checks": [
+    {
+      "url": "https://api.github.com/repos/xingkongliang/skills-manager/releases/latest",
+      "extract": {
+        "type": "regex",
+        "pattern": "\"tag_name\"\\s*:\\s*\"v?([0-9]+(?:\\.[0-9A-Za-z]+){1,5})\"",
+        "versionGroup": 1
+      }
+    }
+  ],
+  "updatePageURL": "https://github.com/xingkongliang/skills-manager/releases",
+  "download": {
+    "url": null,
+    "sourceURL": "https://api.github.com/repos/xingkongliang/skills-manager/releases/latest",
+    "pattern": "\"browser_download_url\"\\s*:\\s*\"([^\"]*aarch64\\.dmg)\"",
+    "urlGroup": 1
+  }
 }

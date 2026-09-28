@@ -100,6 +100,83 @@ final class UninstallCandidateFinderTests: XCTestCase {
         XCTAssertTrue(candidates.contains { $0.url.standardizedFileURL.path == vendorSupportURL.standardizedFileURL.path })
     }
 
+    func testFindsSharedFileListForBundleIdentifier() throws {
+        let root = try makeTemporaryDirectory()
+        let appURL = root.appendingPathComponent("Applications/TRAE SOLO.app", isDirectory: true)
+        let sharedFileListURL = root.appendingPathComponent(
+            "Library/Application Support/com.apple.sharedfilelist/com.apple.LSSharedFileList.ApplicationRecentDocuments/com.trae.solo.app.sfl4"
+        )
+        let unrelatedSharedFileListURL = root.appendingPathComponent(
+            "Library/Application Support/com.apple.sharedfilelist/com.apple.LSSharedFileList.ApplicationRecentDocuments/com.trae.solo.app.helper.sfl4"
+        )
+        try FileManager.default.createDirectory(at: appURL, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: sharedFileListURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Data(repeating: 1, count: 7).write(to: appURL.appendingPathComponent("Contents.bin"))
+        try Data(repeating: 2, count: 11).write(to: sharedFileListURL)
+        try Data(repeating: 3, count: 13).write(to: unrelatedSharedFileListURL)
+
+        let app = AppRecord(
+            id: "trae-solo",
+            name: "TRAE SOLO",
+            bundleIdentifier: "com.trae.solo.app",
+            shortVersion: nil,
+            buildVersion: nil,
+            path: appURL,
+            sizeBytes: 7
+        )
+        let finder = UninstallCandidateFinder(
+            libraryDirectory: root.appendingPathComponent("Library", isDirectory: true),
+            downloadsDirectory: nil
+        )
+
+        let candidates = try finder.findCandidates(for: app)
+
+        XCTAssertTrue(candidates.contains {
+            $0.url.standardizedFileURL.path == sharedFileListURL.standardizedFileURL.path
+                && $0.kind == .sharedFileList
+        })
+        XCTAssertFalse(candidates.contains { $0.url.standardizedFileURL.path == unrelatedSharedFileListURL.standardizedFileURL.path })
+    }
+
+    func testFindsCanonicalSharedFileListPathWithoutDirectoryEnumeration() throws {
+        let root = try makeTemporaryDirectory()
+        let appURL = root.appendingPathComponent("Applications/TRAE SOLO.app", isDirectory: true)
+        let sharedFileListURL = root.appendingPathComponent(
+            "Library/Application Support/com.apple.sharedfilelist/com.apple.LSSharedFileList.ApplicationRecentDocuments/com.trae.solo.app.sfl4"
+        )
+        try FileManager.default.createDirectory(at: appURL, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: sharedFileListURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Data(repeating: 1, count: 7).write(to: appURL.appendingPathComponent("Contents.bin"))
+        try Data(repeating: 2, count: 11).write(to: sharedFileListURL)
+
+        let app = AppRecord(
+            id: "trae-solo",
+            name: "TRAE SOLO",
+            bundleIdentifier: "com.trae.solo.app",
+            shortVersion: nil,
+            buildVersion: nil,
+            path: appURL,
+            sizeBytes: 7
+        )
+        let finder = UninstallCandidateFinder(
+            libraryDirectory: root.appendingPathComponent("Library", isDirectory: true),
+            downloadsDirectory: nil
+        )
+
+        let candidates = try finder.findCandidates(for: app)
+
+        XCTAssertTrue(candidates.contains {
+            $0.url.standardizedFileURL.path == sharedFileListURL.standardizedFileURL.path
+                && $0.kind == .sharedFileList
+        })
+    }
+
     func testDoesNotMatchShortDirectoryContainedInAppName() throws {
         let root = try makeTemporaryDirectory()
         let appURL = root.appendingPathComponent("Applications/Google Chrome.app", isDirectory: true)
@@ -220,6 +297,89 @@ final class UninstallCandidateFinderTests: XCTestCase {
         XCTAssertTrue(candidatePaths.contains(extensionContainerURL.standardizedFileURL.path))
         XCTAssertTrue(candidatePaths.contains(extensionPreferenceURL.standardizedFileURL.path))
         XCTAssertFalse(candidatePaths.contains(falsePositiveURL.standardizedFileURL.path))
+    }
+
+    func testDoubaoWorkDoesNotMatchSeparateDoubaoAppData() throws {
+        let root = try makeTemporaryDirectory()
+        let appURL = root.appendingPathComponent("Applications/DoubaoWork.app", isDirectory: true)
+        let browserURL = appURL.appendingPathComponent("Contents/Helpers/DoubaoWork Browser.app", isDirectory: true)
+        let workSupportURL = root.appendingPathComponent("Library/Application Support/DoubaoWork", isDirectory: true)
+        let doubaoSupportURL = root.appendingPathComponent("Library/Application Support/Doubao", isDirectory: true)
+        let workCacheURL = root.appendingPathComponent("Library/Caches/com.work.pc.doubao.browser", isDirectory: true)
+        let doubaoCacheURL = root.appendingPathComponent("Library/Caches/com.bot.pc.doubao.browser", isDirectory: true)
+
+        try FileManager.default.createDirectory(
+            at: browserURL.appendingPathComponent("Contents", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        for url in [workSupportURL, doubaoSupportURL, workCacheURL, doubaoCacheURL] {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        }
+
+        let browserPlist: [String: String] = ["CFBundleIdentifier": "com.work.pc.doubao.browser"]
+        let browserPlistData = try PropertyListSerialization.data(
+            fromPropertyList: browserPlist,
+            format: .xml,
+            options: 0
+        )
+        try browserPlistData.write(to: browserURL.appendingPathComponent("Contents/Info.plist"))
+
+        let app = AppRecord(
+            id: "doubao-work",
+            name: "DoubaoWork",
+            bundleIdentifier: "com.work.pc.doubao",
+            shortVersion: nil,
+            buildVersion: nil,
+            path: appURL,
+            sizeBytes: 0
+        )
+        let finder = UninstallCandidateFinder(
+            libraryDirectory: root.appendingPathComponent("Library", isDirectory: true),
+            downloadsDirectory: nil
+        )
+
+        let candidates = try finder.findCandidates(for: app)
+        let candidatePaths = Set(candidates.map { $0.url.standardizedFileURL.path })
+
+        XCTAssertTrue(candidatePaths.contains(workSupportURL.standardizedFileURL.path))
+        XCTAssertTrue(candidatePaths.contains(workCacheURL.standardizedFileURL.path))
+        XCTAssertFalse(candidatePaths.contains(doubaoSupportURL.standardizedFileURL.path))
+        XCTAssertFalse(candidatePaths.contains(doubaoCacheURL.standardizedFileURL.path))
+    }
+
+    func testDoubaoDoesNotMatchDoubaoWorkBundleDirectories() throws {
+        let root = try makeTemporaryDirectory()
+        let appURL = root.appendingPathComponent("Applications/Doubao.app", isDirectory: true)
+        let doubaoSupportURL = root.appendingPathComponent("Library/Application Support/Doubao", isDirectory: true)
+        let workSupportURL = root.appendingPathComponent("Library/Application Support/com.work.pc.doubao", isDirectory: true)
+        let doubaoCacheURL = root.appendingPathComponent("Library/Caches/com.bot.pc.doubao", isDirectory: true)
+        let workCacheURL = root.appendingPathComponent("Library/Caches/com.work.pc.doubao", isDirectory: true)
+
+        for url in [appURL, doubaoSupportURL, workSupportURL, doubaoCacheURL, workCacheURL] {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        }
+
+        let app = AppRecord(
+            id: "doubao",
+            name: "Doubao",
+            bundleIdentifier: "com.bot.pc.doubao",
+            shortVersion: nil,
+            buildVersion: nil,
+            path: appURL,
+            sizeBytes: 0
+        )
+        let finder = UninstallCandidateFinder(
+            libraryDirectory: root.appendingPathComponent("Library", isDirectory: true),
+            downloadsDirectory: nil
+        )
+
+        let candidates = try finder.findCandidates(for: app)
+        let candidatePaths = Set(candidates.map { $0.url.standardizedFileURL.path })
+
+        XCTAssertTrue(candidatePaths.contains(doubaoSupportURL.standardizedFileURL.path))
+        XCTAssertTrue(candidatePaths.contains(doubaoCacheURL.standardizedFileURL.path))
+        XCTAssertFalse(candidatePaths.contains(workSupportURL.standardizedFileURL.path))
+        XCTAssertFalse(candidatePaths.contains(workCacheURL.standardizedFileURL.path))
     }
 
     private func makeTemporaryDirectory() throws -> URL {
