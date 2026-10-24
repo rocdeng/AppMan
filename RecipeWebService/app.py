@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import os
@@ -9,6 +10,7 @@ import re
 import shlex
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import threading
 from dataclasses import dataclass
@@ -32,6 +34,16 @@ DEFAULT_DATABASE_PATH = (
     Path.home() / "Library" / "Application Support" / "AppMan" / "recipe-web-service.sqlite3"
 )
 MAX_REQUEST_BYTES = 16 * 1024
+SCHEMA_VERSION = 2
+ARCH_KEYS = ("arm64", "x86_64", "default")
+# 各 source 类型里可以写成按架构取值对象的字段。
+ARCH_SOURCE_FIELDS = {
+    "githubRelease": ("tagPattern", "asset"),
+    "sparkle": ("feedURL", "asset"),
+    "electronUpdater": ("url", "asset"),
+    "json": ("url", "versionPattern"),
+    "redirect": ("url", "versionPattern"),
+}
 
 
 class RecipeHTTPServer(ThreadingHTTPServer):
@@ -102,12 +114,13 @@ class RecipeRecord:
     source: str
 
     def summary(self) -> dict[str, Any]:
+        hosts = recipe_hosts(self.recipe)
         match = self.recipe.get("match") or {}
         return {
             "id": self.recipe["id"],
             "name": self.recipe["name"],
             "bundleId": match.get("bundleIdentifier"),
-            "officialHost": match.get("officialHost"),
+            "websiteHost": hosts[0] if hosts else None,
             "source": self.source,
         }
 
@@ -130,6 +143,7 @@ class RecipeRepository:
         self.database_path = database_path or generated_directory.parent / "recipe-web-service.sqlite3"
         self.database_path.parent.mkdir(parents=True, exist_ok=True)
         self._initialize_database()
+        self._reindex_legacy_rows()
         self.restore_missing_files()
         self.sync_from_files()
 
@@ -162,7 +176,7 @@ class RecipeRepository:
 
             rows = connection.execute(
                 """
-                SELECT recipe_json, source_path, source, normalized_bundle_identifier, official_host
+                SELECT recipe_json, source_path, source, normalized_bundle_identifier, hosts
                 FROM recipes
                 WHERE normalized_name = ?
                 """,
@@ -173,7 +187,10 @@ class RecipeRepository:
         for row in rows:
             if normalized_bundle_id and row[3] and row[3] != normalized_bundle_id:
                 continue
-            if request_host and row[4] and not _hosts_match(request_host, row[4]):
+            row_hosts = [host for host in (row[4] or "").split("\n") if host]
+            if request_host and row_hosts and not any(
+                _hosts_match(request_host, host) for host in row_hosts
+            ):
                 continue
             return self._record_from_row(row)
         return None
@@ -255,8 +272,9 @@ class RecipeRepository:
             try:
                 recipe = json.loads(path.read_text(encoding="utf-8"))
                 validate_recipe(recipe)
-            except (OSError, json.JSONDecodeError, RecipeValidationError) as error:
-                raise RecipeValidationError(f"Recipe 文件无效：{path.name}：{error}") from error
+            except (OSError, ValueError, RecipeValidationError) as error:
+                print(f"跳过无效 Recipe 文件：{path.name}：{error}", file=sys.stderr)
+                continue
             records.append(RecipeRecord(recipe=recipe, path=path, source=source))
         return records
 
@@ -272,7 +290,7 @@ class RecipeRepository:
                     normalized_name TEXT NOT NULL,
                     bundle_identifier TEXT,
                     normalized_bundle_identifier TEXT,
-                    official_host TEXT,
+                    hosts TEXT,
                     source TEXT NOT NULL CHECK (source IN ('built-in', 'generated')),
                     source_path TEXT NOT NULL,
                     file_name TEXT NOT NULL,
@@ -283,8 +301,7 @@ class RecipeRepository:
                     ON recipes(normalized_bundle_identifier);
                 CREATE INDEX IF NOT EXISTS recipes_name_idx
                     ON recipes(normalized_name);
-                CREATE INDEX IF NOT EXISTS recipes_official_host_idx
-                    ON recipes(official_host);
+                DROP INDEX IF EXISTS recipes_official_host_idx;
                 """
             )
             columns = {
@@ -294,6 +311,8 @@ class RecipeRepository:
                 connection.execute("ALTER TABLE recipes ADD COLUMN recipe_json TEXT")
             if "file_name" not in columns:
                 connection.execute("ALTER TABLE recipes ADD COLUMN file_name TEXT")
+            if "hosts" not in columns:
+                connection.execute("ALTER TABLE recipes ADD COLUMN hosts TEXT")
             rows_without_file_name = connection.execute(
                 "SELECT id, source_path FROM recipes WHERE file_name IS NULL OR file_name = ''"
             ).fetchall()
@@ -309,6 +328,24 @@ class RecipeRepository:
                 "CREATE INDEX IF NOT EXISTS recipes_file_name_idx ON recipes(file_name)"
             )
 
+    def _reindex_legacy_rows(self) -> None:
+        """旧数据库的行没有 hosts：v2 Recipe 补齐索引；旧格式或没有 JSON 正文的行删除，由目录同步按文件重建。"""
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT id, recipe_json FROM recipes WHERE hosts IS NULL"
+            ).fetchall()
+            for row in rows:
+                try:
+                    recipe = json.loads(row["recipe_json"])
+                    validate_recipe(recipe)
+                except (TypeError, ValueError, RecipeValidationError):
+                    connection.execute("DELETE FROM recipes WHERE id = ?", (row["id"],))
+                    continue
+                connection.execute(
+                    "UPDATE recipes SET hosts = ? WHERE id = ?",
+                    (_hosts_column(recipe), row["id"]),
+                )
+
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.database_path, timeout=5)
         connection.row_factory = sqlite3.Row
@@ -323,12 +360,12 @@ class RecipeRepository:
     ) -> None:
         match = recipe.get("match") or {}
         bundle_identifier = match.get("bundleIdentifier")
-        official_host = _normalized_host(match.get("officialHost"))
+        hosts = _hosts_column(recipe)
         connection.execute(
             """
             INSERT INTO recipes (
                 id, name, normalized_name, bundle_identifier,
-                normalized_bundle_identifier, official_host,
+                normalized_bundle_identifier, hosts,
                 source, source_path, file_name, recipe_json, updated_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
             ON CONFLICT(id) DO UPDATE SET
@@ -336,7 +373,7 @@ class RecipeRepository:
                 normalized_name = excluded.normalized_name,
                 bundle_identifier = excluded.bundle_identifier,
                 normalized_bundle_identifier = excluded.normalized_bundle_identifier,
-                official_host = excluded.official_host,
+                hosts = excluded.hosts,
                 source = excluded.source,
                 source_path = excluded.source_path,
                 file_name = excluded.file_name,
@@ -349,7 +386,7 @@ class RecipeRepository:
                 recipe["name"].casefold(),
                 bundle_identifier,
                 bundle_identifier.casefold() if isinstance(bundle_identifier, str) else None,
-                official_host,
+                hosts,
                 source,
                 str(path),
                 path.name,
@@ -496,7 +533,7 @@ class RecipeService:
         with lock:
             if existing := self.repository.find(request):
                 return ResolveResult(existing, generated=False)
-            recipe = self.generator.generate(request)
+            recipe = normalize_recipe(self.generator.generate(request))
             validate_recipe(recipe, request=request)
             return ResolveResult(self.repository.save_generated(recipe), generated=True)
 
@@ -505,85 +542,273 @@ class RecipeService:
             return self._generation_locks.setdefault(key, threading.Lock())
 
 
+def normalize_recipe(recipe: Any) -> Any:
+    """去掉结构化输出为满足 strict schema 而补出的 null：按架构取值对象里的 null 项视为未声明。
+
+    Swift 端把这类对象解码为 `[String: String]`，null 项会导致整个 Recipe 解码失败。
+    对象清空后写成 null，让后续校验按"未声明"处理。
+    """
+    if not isinstance(recipe, dict):
+        return recipe
+    result = copy.deepcopy(recipe)
+    _strip_arch_nulls(result, "packageURL")
+    source = result.get("source")
+    if isinstance(source, dict):
+        for key in ARCH_SOURCE_FIELDS.get(source.get("type"), ()):
+            _strip_arch_nulls(source, key)
+        if source.get("type") == "html":
+            for check in source.get("checks") if isinstance(source.get("checks"), list) else []:
+                if isinstance(check, dict):
+                    _strip_arch_nulls(check, "url")
+                    _strip_arch_nulls(check, "pattern")
+            download = source.get("download")
+            if isinstance(download, dict):
+                _strip_arch_nulls(download, "url")
+                _strip_arch_nulls(download, "pattern")
+    return result
+
+
+def _strip_arch_nulls(container: dict[str, Any], key: str) -> None:
+    value = container.get(key)
+    if isinstance(value, dict):
+        container[key] = {name: item for name, item in value.items() if item is not None} or None
+
+
+def recipe_hosts(recipe: Mapping[str, Any]) -> list[str]:
+    """Recipe 的 updatePageURL 与 source 里出现的主机名（去掉 www.，按出现顺序去重）。"""
+    urls: list[str] = []
+    update_page_url = recipe.get("updatePageURL")
+    if isinstance(update_page_url, str):
+        urls.append(update_page_url)
+    source = recipe.get("source")
+    if isinstance(source, dict):
+        source_type = source.get("type")
+        if source_type == "githubRelease":
+            urls.append("https://github.com")
+        elif source_type in {"sparkle", "electronUpdater", "json", "redirect"}:
+            urls.extend(_arch_strings(source.get("feedURL" if source_type == "sparkle" else "url")))
+        elif source_type == "html":
+            checks = source.get("checks")
+            for check in checks if isinstance(checks, list) else []:
+                if isinstance(check, dict):
+                    urls.extend(_arch_strings(check.get("url")))
+            download = source.get("download")
+            if isinstance(download, dict):
+                urls.extend(_arch_strings(download.get("url")))
+    hosts: list[str] = []
+    for url in urls:
+        host = _normalized_host(url)
+        if host and host not in hosts:
+            hosts.append(host)
+    return hosts
+
+
+def _hosts_column(recipe: Mapping[str, Any]) -> str:
+    return "\n".join(recipe_hosts(recipe))
+
+
+def _arch_strings(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [item for item in value.values() if isinstance(item, str)]
+    return []
+
+
 def validate_recipe(recipe: Any, request: RecipeRequest | None = None) -> None:
     if not isinstance(recipe, dict):
         raise RecipeValidationError("Recipe 顶层必须是 JSON 对象")
-    for key in ("id", "name", "match", "checks", "download"):
+    schema_version = recipe.get("schemaVersion")
+    if type(schema_version) is not int or schema_version != SCHEMA_VERSION:
+        raise RecipeValidationError(f"Recipe schemaVersion 必须是 {SCHEMA_VERSION}")
+    for key in ("id", "name", "revision", "match", "source"):
         if key not in recipe:
             raise RecipeValidationError(f"Recipe 缺少字段：{key}")
     if not isinstance(recipe["id"], str) or not recipe["id"].strip():
         raise RecipeValidationError("Recipe id 无效")
     if not isinstance(recipe["name"], str) or not recipe["name"].strip():
         raise RecipeValidationError("Recipe name 无效")
+    revision = recipe["revision"]
+    if type(revision) is not int or revision < 1:
+        raise RecipeValidationError("Recipe revision 必须是不小于 1 的整数")
+    if recipe.get("baseRevision") is not None:
+        raise RecipeValidationError("Recipe baseRevision 必须是 null（仅用户 Recipe 使用）")
+    notes = recipe.get("notes")
+    if notes is not None and not isinstance(notes, str):
+        raise RecipeValidationError("Recipe notes 必须是字符串或 null")
     match = recipe["match"]
-    if not isinstance(match, dict):
-        raise RecipeValidationError("Recipe match 必须是对象")
-    if not any(match.get(key) for key in ("bundleIdentifier", "appName", "officialHost")):
-        raise RecipeValidationError("Recipe 至少需要一种匹配条件")
-    checks = recipe["checks"]
-    if not isinstance(checks, list):
-        raise RecipeValidationError("Recipe checks 必须是数组")
-    for index, check in enumerate(checks):
-        if not isinstance(check, dict) or not _is_http_url(check.get("url")):
-            raise RecipeValidationError(f"checks[{index}].url 无效")
-        extract = check.get("extract")
-        if not isinstance(extract, dict) or extract.get("type") not in {"regex", "linkRegex"}:
-            raise RecipeValidationError(f"checks[{index}].extract.type 无效")
-        _validate_pattern(extract, f"checks[{index}].extract")
+    _validate_match(match)
+    if recipe.get("installedVersion") not in (None, "shortVersion", "buildVersion"):
+        raise RecipeValidationError("Recipe installedVersion 无效")
+    _validate_source(recipe["source"])
+    _validate_urls(recipe.get("packageURL"), "packageURL", placeholder=True)
     update_page_url = recipe.get("updatePageURL")
     if update_page_url is not None and not _is_http_url(update_page_url):
         raise RecipeValidationError("updatePageURL 无效")
-    download = recipe["download"]
-    if download is not None:
-        if not isinstance(download, dict):
-            raise RecipeValidationError("download 必须是对象或 null")
-        direct_url = download.get("url")
-        source_url = download.get("sourceURL")
-        source_template = download.get("sourceURLTemplate")
-        if direct_url is not None and not _is_http_url(direct_url):
-            raise RecipeValidationError("download.url 无效")
-        if source_url is not None and not _is_http_url(source_url):
-            raise RecipeValidationError("download.sourceURL 无效")
-        if source_template is not None and not _is_http_url(
-            source_template.replace("{version}", "1.0")
-        ):
-            raise RecipeValidationError("download.sourceURLTemplate 无效")
-        has_extraction_rule = (source_url or source_template) and download.get("pattern")
-        if direct_url is None and has_extraction_rule:
-            _validate_pattern(
-                {"pattern": download["pattern"], "versionGroup": download.get("urlGroup", 1)},
-                "download",
-            )
-        elif direct_url is None and any(
-            value is not None
-            for value in (source_url, source_template, download.get("pattern"), download.get("urlGroup"))
-        ):
-            raise RecipeValidationError("download 提取规则不完整")
+
     if request:
         generated_bundle_id = match.get("bundleIdentifier")
         if request.bundle_id and not _case_equal(generated_bundle_id, request.bundle_id):
             raise RecipeValidationError("生成的 Recipe 未保留用户提供的 Bundle ID")
         if not _case_equal(match.get("appName"), request.app_name):
             raise RecipeValidationError("生成的 Recipe 与用户提供的 App 名称不匹配")
+        if match.get("teamIdentifier") is not None:
+            raise RecipeValidationError("生成的 Recipe 不能自行填写 teamIdentifier")
         request_host = _normalized_host(request.website)
-        generated_host = _normalized_host(match.get("officialHost"))
-        if request_host and (not generated_host or not _hosts_match(request_host, generated_host)):
+        if request_host and not any(
+            _hosts_match(request_host, host) for host in recipe_hosts(recipe)
+        ):
             raise RecipeValidationError("生成的 Recipe 与用户提供的官网不匹配")
 
 
-def _validate_pattern(extract: Mapping[str, Any], field: str) -> None:
-    pattern = extract.get("pattern")
-    group = extract.get("versionGroup")
-    if not isinstance(pattern, str) or not pattern:
-        raise RecipeValidationError(f"{field}.pattern 无效")
-    if not isinstance(group, int) or group < 0:
-        raise RecipeValidationError(f"{field} 的捕获组编号无效")
-    try:
-        compiled = re.compile(pattern)
-    except re.error as error:
-        raise RecipeValidationError(f"{field}.pattern 不是有效正则：{error}") from error
-    if group > compiled.groups:
-        raise RecipeValidationError(f"{field} 指定的捕获组不存在")
+def _validate_match(match: Any) -> None:
+    if not isinstance(match, dict):
+        raise RecipeValidationError("Recipe match 必须是对象")
+    for key in ("bundleIdentifier", "appName", "teamIdentifier"):
+        value = match.get(key)
+        if value is not None and (not isinstance(value, str) or not value.strip()):
+            raise RecipeValidationError(f"match.{key} 必须是非空字符串或 null")
+    if not (match.get("bundleIdentifier") or match.get("appName")):
+        raise RecipeValidationError("match 至少需要 bundleIdentifier 或 appName")
+
+
+def _validate_source(source: Any) -> None:
+    if not isinstance(source, dict):
+        raise RecipeValidationError("Recipe source 必须是对象")
+    source_type = source.get("type")
+    if source_type == "heuristic":
+        raise RecipeValidationError("source.type heuristic 仅限用户 Recipe，不能用于内置或生成的规则")
+    validator = _SOURCE_VALIDATORS.get(source_type) if isinstance(source_type, str) else None
+    if validator is None:
+        raise RecipeValidationError(f"未知的 source.type：{source_type!r}")
+    validator(source)
+
+
+def _validate_github_release(source: Mapping[str, Any]) -> None:
+    repo = source.get("repo")
+    if not isinstance(repo, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        raise RecipeValidationError("source.repo 必须是 owner/name 形式")
+    _validate_patterns(source.get("tagPattern"), "source.tagPattern", version_group=True)
+    _validate_patterns(source.get("asset"), "source.asset")
+
+
+def _validate_sparkle(source: Mapping[str, Any]) -> None:
+    _validate_urls(source.get("feedURL"), "source.feedURL", required=True)
+    _validate_patterns(source.get("asset"), "source.asset")
+
+
+def _validate_electron_updater(source: Mapping[str, Any]) -> None:
+    _validate_urls(source.get("url"), "source.url", required=True)
+    _validate_patterns(source.get("asset"), "source.asset")
+
+
+def _validate_json_source(source: Mapping[str, Any]) -> None:
+    _validate_urls(source.get("url"), "source.url", required=True)
+    _validate_json_path(source.get("version"), "source.version", required=True)
+    _validate_patterns(source.get("versionPattern"), "source.versionPattern", version_group=True)
+    _validate_json_path(source.get("download"), "source.download", required=False)
+
+
+def _validate_homebrew_cask(source: Mapping[str, Any]) -> None:
+    token = source.get("token")
+    if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9@._+-]*", token):
+        raise RecipeValidationError("source.token 无效")
+
+
+def _validate_redirect(source: Mapping[str, Any]) -> None:
+    _validate_urls(source.get("url"), "source.url", required=True)
+    _validate_patterns(source.get("versionPattern"), "source.versionPattern", version_group=True)
+
+
+def _validate_html(source: Mapping[str, Any]) -> None:
+    checks = source.get("checks")
+    if not isinstance(checks, list) or not checks:
+        raise RecipeValidationError("source.checks 必须是非空数组")
+    for index, check in enumerate(checks):
+        field = f"source.checks[{index}]"
+        if not isinstance(check, dict):
+            raise RecipeValidationError(f"{field} 必须是对象")
+        _validate_urls(check.get("url"), f"{field}.url", required=True)
+        _validate_patterns(check.get("pattern"), f"{field}.pattern", required=True, version_group=True)
+    if source.get("select") not in {"first", "max"}:
+        raise RecipeValidationError("source.select 必须是 first 或 max")
+    download = source.get("download")
+    if download is not None:
+        if not isinstance(download, dict):
+            raise RecipeValidationError("source.download 必须是对象或 null")
+        _validate_urls(download.get("url"), "source.download.url", placeholder=True)
+        _validate_patterns(
+            download.get("pattern"), "source.download.pattern", required=True, version_group=True
+        )
+
+
+def _validate_none(source: Mapping[str, Any]) -> None:
+    if source.get("reason") not in {"bundled", "selfUpdatesOnly", "noPublicChannel"}:
+        raise RecipeValidationError("source.reason 无效")
+
+
+_SOURCE_VALIDATORS = {
+    "githubRelease": _validate_github_release,
+    "sparkle": _validate_sparkle,
+    "electronUpdater": _validate_electron_updater,
+    "json": _validate_json_source,
+    "homebrewCask": _validate_homebrew_cask,
+    "redirect": _validate_redirect,
+    "html": _validate_html,
+    "none": _validate_none,
+}
+
+
+def _arch_values(value: Any, field: str, required: bool) -> list[str]:
+    """展开 ArchString：字符串，或只含 arm64/x86_64/default 的非空字符串对象。"""
+    if value is None:
+        if required:
+            raise RecipeValidationError(f"{field} 不能为空")
+        return []
+    if isinstance(value, str):
+        if not value:
+            raise RecipeValidationError(f"{field} 不能为空字符串")
+        return [value]
+    if isinstance(value, dict):
+        if not value:
+            raise RecipeValidationError(f"{field} 至少需要一个架构")
+        values = []
+        for key, item in value.items():
+            if key not in ARCH_KEYS:
+                raise RecipeValidationError(f"{field} 含有未知架构：{key}")
+            if not isinstance(item, str) or not item:
+                raise RecipeValidationError(f"{field}.{key} 必须是非空字符串")
+            values.append(item)
+        return values
+    raise RecipeValidationError(f"{field} 必须是字符串或按架构取值的对象")
+
+
+def _validate_urls(
+    value: Any, field: str, required: bool = False, placeholder: bool = False
+) -> None:
+    for item in _arch_values(value, field, required):
+        candidate = item.replace("{version}", "1.0") if placeholder else item
+        if not _is_http_url(candidate):
+            raise RecipeValidationError(f"{field} 不是有效的 HTTP(S) 地址：{item}")
+
+
+def _validate_patterns(
+    value: Any, field: str, required: bool = False, version_group: bool = False
+) -> None:
+    for item in _arch_values(value, field, required):
+        try:
+            compiled = re.compile(item)
+        except re.error as error:
+            raise RecipeValidationError(f"{field} 不是有效正则：{error}") from error
+        if version_group and compiled.groups < 1:
+            raise RecipeValidationError(f"{field} 必须包含版本捕获组 1")
+
+
+def _validate_json_path(value: Any, field: str, required: bool) -> None:
+    if value is None and not required:
+        return
+    if not isinstance(value, str) or not value.removeprefix("$").removeprefix(".").strip():
+        raise RecipeValidationError(f"{field} 必须是非空的 JSON 路径")
 
 
 def _decode_generated_recipe(output: str) -> dict[str, Any]:

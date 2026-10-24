@@ -1,27 +1,25 @@
 {
+  "schemaVersion": 2,
   "id": "io.github.gyulyvgc.sniffnet",
   "name": "Sniffnet",
-  "recipePrompt": "这个规则用于检测 Sniffnet。官方版本发布在 GitHub gyulyvgc/sniffnet releases，GitHub API 的 tag_name 形如 v1.5.0。不要从 Linux .deb 文件名里的架构数字抽取版本。Apple Silicon 机器应选择 macOS_AppleSilicon dmg，不要选 macOS_Intel。",
+  "revision": 1,
+  "baseRevision": null,
+  "notes": "这个规则用于检测 Sniffnet。官方版本发布在 GitHub gyulyvgc/sniffnet releases，GitHub API 的 tag_name 形如 v1.5.0。不要从 Linux .deb 文件名里的架构数字抽取版本。Apple Silicon 机器应选择 macOS_AppleSilicon dmg，不要选 macOS_Intel。 【v2】按架构选择安装包：Apple Silicon 取 macOS_AppleSilicon，Intel 取 macOS_Intel。",
   "match": {
     "bundleIdentifier": "io.github.gyulyvgc.sniffnet",
-    "appName": "Sniffnet",
-    "officialHost": "github.com"
+    "appName": null,
+    "teamIdentifier": null
   },
-  "checks": [
-    {
-      "url": "https://api.github.com/repos/gyulyvgc/sniffnet/releases/latest",
-      "extract": {
-        "type": "regex",
-        "pattern": "\"tag_name\"\\s*:\\s*\"v?([0-9]+(?:\\.[0-9A-Za-z]+){1,5})\"",
-        "versionGroup": 1
-      }
+  "installedVersion": null,
+  "source": {
+    "type": "githubRelease",
+    "repo": "gyulyvgc/sniffnet",
+    "tagPattern": null,
+    "asset": {
+      "arm64": "(?i)macos[_-]?applesilicon[^/]*\\.(?:dmg|zip)$",
+      "x86_64": "(?i)macos[_-]?intel[^/]*\\.(?:dmg|zip)$"
     }
-  ],
-  "updatePageURL": "https://github.com/gyulyvgc/sniffnet/releases",
-  "download": {
-    "url": null,
-    "sourceURL": "https://api.github.com/repos/gyulyvgc/sniffnet/releases/latest",
-    "pattern": "(?i)\"browser_download_url\"\\s*:\\s*\"([^\"]*macos[_-]?applesilicon[^\"]*\\.(?:dmg|zip))\"",
-    "urlGroup": 1
-  }
+  },
+  "packageURL": null,
+  "updatePageURL": "https://github.com/gyulyvgc/sniffnet/releases"
 }

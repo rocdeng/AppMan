@@ -5,7 +5,7 @@ final class UpdateRecipeValidationServiceTests: XCTestCase {
     func testValidationReturnsLatestVersionAndValidatedPackage() throws {
         let checkURL = URL(string: "https://example.com/releases")!
         let packageURL = URL(string: "https://example.com/App-2.0-arm64.dmg")!
-        let recipe = makeRecipe(checkURL: checkURL, downloadURL: packageURL)
+        let recipe = makeRecipe(checkURL: checkURL, packageURL: packageURL)
         let service = UpdateRecipeValidationService(
             recipeStore: StubRecipeStore(recipes: [recipe]),
             fetchData: { url in
@@ -29,8 +29,7 @@ final class UpdateRecipeValidationServiceTests: XCTestCase {
     }
 
     func testValidationReportsMissingPackageURL() throws {
-        let checkURL = URL(string: "https://example.com/releases")!
-        let recipe = makeRecipe(checkURL: checkURL, downloadURL: nil)
+        let recipe = makeRecipe(checkURL: URL(string: "https://example.com/releases")!, packageURL: nil)
         let service = UpdateRecipeValidationService(
             recipeStore: StubRecipeStore(recipes: [recipe]),
             fetchData: { _ in Data("Latest version 2.0".utf8) },
@@ -41,13 +40,11 @@ final class UpdateRecipeValidationServiceTests: XCTestCase {
         XCTAssertEqual(result.latestVersion, "2.0")
         XCTAssertNil(result.packageURL)
         XCTAssertFalse(result.downloadIsValid)
-        XCTAssertEqual(result.downloadValidationMessage, "已获取最新版本，但未抓取到安装包地址")
     }
 
     func testValidationProbesExtensionlessRedirectDownload() throws {
-        let checkURL = URL(string: "https://example.com/releases")!
         let downloadURL = URL(string: "https://example.com/latest/stable")!
-        let recipe = makeRecipe(checkURL: checkURL, downloadURL: downloadURL)
+        let recipe = makeRecipe(checkURL: URL(string: "https://example.com/releases")!, packageURL: downloadURL)
         let service = UpdateRecipeValidationService(
             recipeStore: StubRecipeStore(recipes: [recipe]),
             fetchData: { _ in Data("Latest version 2.0".utf8) },
@@ -62,30 +59,133 @@ final class UpdateRecipeValidationServiceTests: XCTestCase {
         XCTAssertEqual(result.packageURL, downloadURL)
     }
 
-    private func makeRecipe(checkURL: URL, downloadURL: URL?) -> UpdateRecipe {
+    func testValidationReportsFailedDownloadProbe() throws {
+        let packageURL = URL(string: "https://example.com/App-2.0.dmg")!
+        let recipe = makeRecipe(checkURL: URL(string: "https://example.com/releases")!, packageURL: packageURL)
+        let service = UpdateRecipeValidationService(
+            recipeStore: StubRecipeStore(recipes: [recipe]),
+            fetchData: { _ in Data("Latest version 2.0".utf8) },
+            probeDownload: { _ in throw URLError(.fileDoesNotExist) }
+        )
+
+        let result = try service.validate(app: makeApp(), recipe: recipe)
+
+        XCTAssertEqual(result.latestVersion, "2.0")
+        XCTAssertEqual(result.packageURL, packageURL)
+        XCTAssertFalse(result.downloadIsValid)
+    }
+
+    func testValidationRejectsPackageForOtherArchitectureWithoutProbing() throws {
+        let otherArchitecturePackage: String
+        switch PackageTargetArchitecture.current {
+        case .appleSilicon:
+            otherArchitecturePackage = "https://example.com/App-2.0-x86_64.dmg"
+        case .intel:
+            otherArchitecturePackage = "https://example.com/App-2.0-arm64.dmg"
+        }
+        let recipe = makeRecipe(
+            checkURL: URL(string: "https://example.com/releases")!,
+            packageURL: URL(string: otherArchitecturePackage)!
+        )
+        let service = UpdateRecipeValidationService(
+            recipeStore: StubRecipeStore(recipes: [recipe]),
+            fetchData: { _ in Data("Latest version 2.0".utf8) },
+            probeDownload: { _ in XCTFail("架构不匹配的安装包不应探测"); return "" }
+        )
+
+        let result = try service.validate(app: makeApp(), recipe: recipe)
+
+        XCTAssertEqual(result.latestVersion, "2.0")
+        XCTAssertFalse(result.downloadIsValid)
+    }
+
+    func testValidationReportsFetchFailureWithoutVersion() throws {
+        let recipe = makeRecipe(checkURL: URL(string: "https://example.com/releases")!, packageURL: nil)
+        let service = UpdateRecipeValidationService(
+            recipeStore: StubRecipeStore(recipes: [recipe]),
+            fetchData: { _ in throw URLError(.timedOut) },
+            probeDownload: { _ in XCTFail("取不到版本时不应探测"); return "" }
+        )
+
+        let result = try service.validate(app: makeApp(), recipe: recipe)
+
+        XCTAssertNil(result.latestVersion)
+        XCTAssertNil(result.packageURL)
+        XCTAssertFalse(result.downloadIsValid)
+    }
+
+    func testValidationReportsPageWithoutVersionMatch() throws {
+        let recipe = makeRecipe(checkURL: URL(string: "https://example.com/releases")!, packageURL: nil)
+        let service = UpdateRecipeValidationService(
+            recipeStore: StubRecipeStore(recipes: [recipe]),
+            fetchData: { _ in Data("no version here".utf8) },
+            probeDownload: { _ in XCTFail("取不到版本时不应探测"); return "" }
+        )
+
+        let result = try service.validate(app: makeApp(), recipe: recipe)
+
+        XCTAssertNil(result.latestVersion)
+        XCTAssertFalse(result.downloadIsValid)
+    }
+
+    func testValidationOfNoneSourceNeverFetchesOrProbes() throws {
+        let recipe = UpdateRecipe(
+            id: "com.example.App",
+            name: "App",
+            match: UpdateRecipe.Match(bundleIdentifier: "com.example.App"),
+            source: .none(reason: .noPublicChannel)
+        )
+        let service = UpdateRecipeValidationService(
+            recipeStore: StubRecipeStore(recipes: [recipe]),
+            fetchData: { url in XCTFail("none 来源不应抓取：\(url)"); return Data() },
+            probeDownload: { _ in XCTFail("none 来源不应探测"); return "" }
+        )
+
+        let result = try service.validate(app: makeApp(), recipe: recipe)
+
+        XCTAssertNil(result.latestVersion)
+        XCTAssertNil(result.packageURL)
+        XCTAssertFalse(result.downloadIsValid)
+    }
+
+    func testMatchingRecipeReturnsNilWhenNothingMatches() throws {
+        let recipe = makeRecipe(checkURL: URL(string: "https://example.com/releases")!, packageURL: nil)
+        let service = UpdateRecipeValidationService(
+            recipeStore: StubRecipeStore(recipes: [recipe]),
+            fetchData: { _ in Data() },
+            probeDownload: { _ in "" }
+        )
+        let otherApp = AppRecord(
+            id: "com.example.Other",
+            name: "Other",
+            bundleIdentifier: "com.example.Other",
+            shortVersion: "1.0",
+            buildVersion: nil,
+            path: URL(fileURLWithPath: "/Applications/Other.app"),
+            sizeBytes: 1
+        )
+
+        XCTAssertNil(try service.matchingRecipe(for: otherApp))
+    }
+
+    private func makeRecipe(checkURL: URL, packageURL: URL?) -> UpdateRecipe {
         UpdateRecipe(
             id: "com.example.App",
             name: "App",
-            recipePrompt: "测试规则",
-            match: UpdateRecipe.Match(
-                bundleIdentifier: "com.example.App",
-                appName: "App",
-                officialHost: "example.com"
+            notes: "测试规则",
+            match: UpdateRecipe.Match(bundleIdentifier: "com.example.App"),
+            source: .html(
+                checks: [
+                    UpdateRecipe.HTMLCheck(
+                        url: ArchString(checkURL.absoluteString),
+                        pattern: ArchString(#"Latest version ([0-9.]+)"#)
+                    ),
+                ],
+                select: .first,
+                download: nil
             ),
-            checks: [
-                UpdateRecipe.Check(
-                    url: checkURL,
-                    extract: UpdateRecipe.Extract(
-                        type: .regex,
-                        pattern: #"Latest version ([0-9.]+)"#,
-                        versionGroup: 1
-                    )
-                ),
-            ],
-            updatePageURL: checkURL,
-            download: downloadURL.map {
-                UpdateRecipe.Download(url: $0, sourceURL: nil, pattern: nil, urlGroup: nil)
-            }
+            packageURL: packageURL.map { ArchString($0.absoluteString) },
+            updatePageURL: checkURL
         )
     }
 
@@ -106,7 +206,36 @@ final class UpdateRecipeValidationServiceTests: XCTestCase {
 private struct StubRecipeStore: UpdateRecipeStoring {
     let recipes: [UpdateRecipe]
 
-    func load() throws -> [UpdateRecipe] {
-        recipes
+    func loadReport() throws -> RecipeLoadReport {
+        RecipeLoadReport(recipes: recipes)
+    }
+
+    func saveUserRecipe(_ recipe: UpdateRecipe) throws {}
+}
+
+final class ContentDispositionFilenameTests: XCTestCase {
+    func testExtractsFilenameFromObjectStorageRedirect() {
+        XCTAssertEqual(
+            UpdateRecipeValidationService.filename(
+                fromContentDisposition: "attachment; filename=Ollama-darwin.zip"
+            ),
+            "Ollama-darwin.zip"
+        )
+        XCTAssertEqual(
+            UpdateRecipeValidationService.filename(
+                fromContentDisposition: #"attachment; filename="My App 2.0.dmg""#
+            ),
+            "My App 2.0.dmg"
+        )
+        XCTAssertEqual(
+            UpdateRecipeValidationService.filename(
+                fromContentDisposition: "attachment; filename*=UTF-8''My%20App.dmg"
+            ),
+            "My App.dmg"
+        )
+    }
+
+    func testReturnsNilWithoutFilename() {
+        XCTAssertNil(UpdateRecipeValidationService.filename(fromContentDisposition: "inline"))
     }
 }

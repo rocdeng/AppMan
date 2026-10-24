@@ -2,10 +2,12 @@ import XCTest
 @testable import AppManCore
 
 final class SelfHostedUpdateCheckerTests: XCTestCase {
-    func testMarksManualAppAsPendingConfirmationWhenGoogleFindsCandidate() throws {
+    // MARK: - 没有 Recipe：搜索官网
+
+    func testMarksManualAppAsPendingConfirmationWhenSearchFindsCandidate() throws {
         let checker = SelfHostedUpdateChecker(
-            sourceStore: SelfUpdateSourceStore(storeURL: temporaryURL()),
             googleSearcher: StubSelfUpdateSearcher(result: URL(string: "https://example.com/app")!),
+            recipeStore: StubUpdateRecipeStore(recipes: []),
             fetchData: { _ in Data() }
         )
 
@@ -17,10 +19,10 @@ final class SelfHostedUpdateCheckerTests: XCTestCase {
         )
     }
 
-    func testMarksManualAppAsNeedingManualInputWhenGoogleFindsNothing() throws {
+    func testMarksManualAppAsNeedingManualInputWhenSearchFindsNothing() throws {
         let checker = SelfHostedUpdateChecker(
-            sourceStore: SelfUpdateSourceStore(storeURL: temporaryURL()),
             googleSearcher: StubSelfUpdateSearcher(result: nil),
+            recipeStore: StubUpdateRecipeStore(recipes: []),
             fetchData: { _ in Data() }
         )
 
@@ -29,286 +31,54 @@ final class SelfHostedUpdateCheckerTests: XCTestCase {
         XCTAssertEqual(apps.first?.updateStatus, .needsManualUpdateURL)
     }
 
-    func testUsesSavedUpdateURLToDetectLatestVersion() throws {
-        let store = SelfUpdateSourceStore(storeURL: temporaryURL())
-        try store.save(SelfUpdateSourceRecord(app: makeManualApp(), updateURL: URL(string: "https://example.com/download")!))
+    func testMarksManualAppAsNeedingManualInputWhenSearchFails() throws {
         let checker = SelfHostedUpdateChecker(
-            sourceStore: store,
-            googleSearcher: StubSelfUpdateSearcher(result: nil),
-            detectors: [
-                GenericWebPageUpdateDetector(fetchData: { _ in Data("Download version 2.4.0".utf8) }),
-            ],
-            fetchData: { _ in Data("Download version 2.4.0".utf8) }
-        )
-
-        let apps = try checker.checkUpdates(for: [makeManualApp(shortVersion: "2.3.0")])
-
-        XCTAssertEqual(
-            apps.first?.updateStatus,
-            .updateAvailable(installedVersion: "2.3.0", latestVersion: "2.4.0")
-        )
-        XCTAssertEqual(apps.first?.updateURL, URL(string: "https://example.com/download"))
-        XCTAssertEqual(apps.first?.updateURLIsDirectDownload, false)
-    }
-
-    func testUsesLatestPackageURLFromSavedUpdatePageWhenAvailable() throws {
-        let store = SelfUpdateSourceStore(storeURL: temporaryURL())
-        try store.save(SelfUpdateSourceRecord(app: makeManualApp(), updateURL: URL(string: "https://example.com/download")!))
-        let checker = SelfHostedUpdateChecker(
-            sourceStore: store,
-            googleSearcher: StubSelfUpdateSearcher(result: nil),
-            detectors: [
-                GenericWebPageUpdateDetector(fetchData: { _ in Data("""
-                <h1>Manual</h1>
-                <p>Download version 2.4.0</p>
-                <a href="/downloads/Manual-2.4.0.dmg">Download for macOS</a>
-                """.utf8) }),
-            ],
-            fetchData: { _ in Data("""
-            <h1>Manual</h1>
-            <p>Download version 2.4.0</p>
-            <a href="/downloads/Manual-2.4.0.dmg">Download for macOS</a>
-            """.utf8) }
-        )
-
-        let apps = try checker.checkUpdates(for: [makeManualApp(shortVersion: "2.3.0")])
-
-        XCTAssertEqual(
-            apps.first?.updateStatus,
-            .updateAvailable(installedVersion: "2.3.0", latestVersion: "2.4.0")
-        )
-        XCTAssertEqual(apps.first?.updateURL, URL(string: "https://example.com/downloads/Manual-2.4.0.dmg"))
-        XCTAssertEqual(apps.first?.updateURLIsDirectDownload, true)
-    }
-
-    func testUsesGitHubDetectorForSavedProjectURL() throws {
-        let store = SelfUpdateSourceStore(storeURL: temporaryURL())
-        try store.save(SelfUpdateSourceRecord(
-            app: makeManualApp(bundleIdentifier: "2dust.v2rayN", name: "v2rayN"),
-            updateURL: URL(string: "https://github.com/2dust/v2rayN/releases")!
-        ))
-        let checker = SelfHostedUpdateChecker(
-            sourceStore: store,
-            googleSearcher: StubSelfUpdateSearcher(result: nil),
+            googleSearcher: ThrowingSelfUpdateSearcher(),
             recipeStore: StubUpdateRecipeStore(recipes: []),
-            detectors: [
-                GitHubReleaseUpdateDetector(targetArchitecture: .appleSilicon) { url in
-                    XCTAssertEqual(url, URL(string: "https://api.github.com/repos/2dust/v2rayN/releases/latest")!)
-                    return Data("""
-                    {
-                      "tag_name": "v7.22.7",
-                      "assets": [
-                        { "browser_download_url": "https://github.com/2dust/v2rayN/releases/download/7.22.7/v2rayN-macos-64.dmg" },
-                        { "browser_download_url": "https://github.com/2dust/v2rayN/releases/download/7.22.7/v2rayN-macos-arm64.dmg" }
-                      ]
-                    }
-                    """.utf8)
-                },
-            ],
-            fetchData: { url in
-                XCTFail("Injected GitHub detector should use its own fetcher, got \(url)")
-                return Data()
-            }
-        )
-
-        let apps = try checker.checkUpdates(for: [
-            makeManualApp(bundleIdentifier: "2dust.v2rayN", name: "v2rayN", shortVersion: "7.20.4"),
-        ])
-
-        XCTAssertEqual(
-            apps.first?.updateStatus,
-            .updateAvailable(installedVersion: "7.20.4", latestVersion: "7.22.7")
-        )
-        XCTAssertEqual(
-            apps.first?.updateURL,
-            URL(string: "https://github.com/2dust/v2rayN/releases/download/7.22.7/v2rayN-macos-arm64.dmg")
-        )
-        XCTAssertEqual(apps.first?.updateURLIsDirectDownload, true)
-    }
-
-    func testGitHubDetectorPrefersIntelPackageForIntelArchitecture() throws {
-        let store = SelfUpdateSourceStore(storeURL: temporaryURL())
-        try store.save(SelfUpdateSourceRecord(
-            app: makeManualApp(bundleIdentifier: "2dust.v2rayN", name: "v2rayN"),
-            updateURL: URL(string: "https://github.com/2dust/v2rayN/releases")!
-        ))
-        let checker = SelfHostedUpdateChecker(
-            sourceStore: store,
-            googleSearcher: StubSelfUpdateSearcher(result: nil),
-            recipeStore: StubUpdateRecipeStore(recipes: []),
-            detectors: [
-                GitHubReleaseUpdateDetector(targetArchitecture: .intel) { _ in
-                    Data("""
-                    {
-                      "tag_name": "v7.22.7",
-                      "assets": [
-                        { "browser_download_url": "https://github.com/2dust/v2rayN/releases/download/7.22.7/v2rayN-macos-arm64.dmg" },
-                        { "browser_download_url": "https://github.com/2dust/v2rayN/releases/download/7.22.7/v2rayN-macos-64.dmg" }
-                      ]
-                    }
-                    """.utf8)
-                },
-            ],
             fetchData: { _ in Data() }
         )
 
-        let apps = try checker.checkUpdates(for: [
-            makeManualApp(bundleIdentifier: "2dust.v2rayN", name: "v2rayN", shortVersion: "7.20.4"),
-        ])
+        let apps = try checker.checkUpdates(for: [makeManualApp()])
 
-        XCTAssertEqual(
-            apps.first?.updateURL,
-            URL(string: "https://github.com/2dust/v2rayN/releases/download/7.22.7/v2rayN-macos-64.dmg")
-        )
+        XCTAssertEqual(apps.first?.updateStatus, .needsManualUpdateURL)
     }
 
-    func testUsesSparkleDetectorForSavedAppcastURL() throws {
-        let store = SelfUpdateSourceStore(storeURL: temporaryURL())
-        try store.save(SelfUpdateSourceRecord(app: makeManualApp(), updateURL: URL(string: "https://example.com/appcast.xml")!))
+    func testUnsupportedInstallChannelIsNotChecked() throws {
         let checker = SelfHostedUpdateChecker(
-            sourceStore: store,
-            googleSearcher: StubSelfUpdateSearcher(result: nil),
-            recipeStore: StubUpdateRecipeStore(recipes: []),
-            fetchData: { _ in Data("""
-            <?xml version="1.0" encoding="utf-8"?>
-            <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
-              <channel>
-                <item>
-                  <enclosure sparkle:shortVersionString="2.0.0" url="https://example.com/Manual-2.0.0.zip" />
-                </item>
-                <item>
-                  <enclosure sparkle:shortVersionString="2.5.0" url="https://example.com/Manual-2.5.0.zip" />
-                </item>
-              </channel>
-            </rss>
-            """.utf8) }
-        )
-
-        let apps = try checker.checkUpdates(for: [makeManualApp(shortVersion: "2.0.0")])
-
-        XCTAssertEqual(
-            apps.first?.updateStatus,
-            .updateAvailable(installedVersion: "2.0.0", latestVersion: "2.5.0")
-        )
-        XCTAssertEqual(apps.first?.updateURL, URL(string: "https://example.com/Manual-2.5.0.zip"))
-        XCTAssertEqual(apps.first?.updateURLIsDirectDownload, true)
-    }
-
-    func testUsesJSONDetectorForSavedAPIURL() throws {
-        let store = SelfUpdateSourceStore(storeURL: temporaryURL())
-        try store.save(SelfUpdateSourceRecord(app: makeManualApp(), updateURL: URL(string: "https://example.com/api/latest")!))
-        let checker = SelfHostedUpdateChecker(
-            sourceStore: store,
-            googleSearcher: StubSelfUpdateSearcher(result: nil),
-            recipeStore: StubUpdateRecipeStore(recipes: []),
-            fetchData: { _ in Data("""
-            {
-              "latestVersion": "3.1.0",
-              "downloadUrl": "https://cdn.example.com/Manual-3.1.0.dmg"
-            }
-            """.utf8) }
-        )
-
-        let apps = try checker.checkUpdates(for: [makeManualApp(shortVersion: "3.0.0")])
-
-        XCTAssertEqual(
-            apps.first?.updateStatus,
-            .updateAvailable(installedVersion: "3.0.0", latestVersion: "3.1.0")
-        )
-        XCTAssertEqual(apps.first?.updateURL, URL(string: "https://cdn.example.com/Manual-3.1.0.dmg"))
-        XCTAssertEqual(apps.first?.updateURLIsDirectDownload, true)
-    }
-
-    func testUsesRedirectDetectorForVersionedFinalPackageURL() throws {
-        let updateURL = URL(string: "https://example.com/download/latest")!
-        let finalURL = URL(string: "https://cdn.example.com/Manual-4.2.0.pkg")!
-        let store = SelfUpdateSourceStore(storeURL: temporaryURL())
-        try store.save(SelfUpdateSourceRecord(app: makeManualApp(), updateURL: updateURL))
-        let checker = SelfHostedUpdateChecker(
-            sourceStore: store,
-            googleSearcher: StubSelfUpdateSearcher(result: nil),
-            recipeStore: StubUpdateRecipeStore(recipes: []),
-            detectors: [
-                RedirectDownloadUpdateDetector { url in
-                    XCTAssertEqual(url, updateURL)
-                    return finalURL
-                },
-            ],
+            googleSearcher: FailingSelfUpdateSearcher(),
+            recipeStore: StubUpdateRecipeStore(recipes: [
+                makeHTMLRecipe(checkURL: "https://example.com/latest", pattern: #"version: ([0-9.]+)"#),
+            ]),
             fetchData: { _ in
-                XCTFail("Redirect detector should not fetch page data")
+                XCTFail("非手动安装的 App 不应抓取 Recipe 来源")
                 return Data()
             }
         )
+        var app = makeManualApp()
+        app.installSource = .homebrewCask(token: "manual")
 
-        let apps = try checker.checkUpdates(for: [makeManualApp(shortVersion: "4.1.0")])
+        let apps = try checker.checkUpdates(for: [app])
 
-        XCTAssertEqual(
-            apps.first?.updateStatus,
-            .updateAvailable(installedVersion: "4.1.0", latestVersion: "4.2.0")
-        )
-        XCTAssertEqual(apps.first?.updateURL, finalURL)
-        XCTAssertEqual(apps.first?.updateURLIsDirectDownload, true)
+        guard case .unsupported = apps.first?.updateStatus else {
+            return XCTFail("非手动安装渠道应标记为不支持，实际为 \(String(describing: apps.first?.updateStatus))")
+        }
     }
 
-    func testUsesInjectedDetectorBeforeGenericFallback() throws {
-        let store = SelfUpdateSourceStore(storeURL: temporaryURL())
-        try store.save(SelfUpdateSourceRecord(app: makeManualApp(), updateURL: URL(string: "https://example.com/download")!))
-        let checker = SelfHostedUpdateChecker(
-            sourceStore: store,
-            googleSearcher: StubSelfUpdateSearcher(result: nil),
-            recipeStore: StubUpdateRecipeStore(recipes: []),
-            detectors: [
-                StubSelfHostedUpdateDetector(release: SelfHostedRelease(
-                    latestVersion: "3.0.0",
-                    packageURL: URL(string: "https://cdn.example.com/Manual-3.0.0.dmg")!
-                )),
-            ],
-            fetchData: { _ in
-                XCTFail("Injected detector should avoid generic webpage fetching")
-                return Data()
-            }
-        )
+    // MARK: - html 来源
 
-        let apps = try checker.checkUpdates(for: [makeManualApp(shortVersion: "2.0.0")])
-
-        XCTAssertEqual(
-            apps.first?.updateStatus,
-            .updateAvailable(installedVersion: "2.0.0", latestVersion: "3.0.0")
-        )
-        XCTAssertEqual(apps.first?.updateURL, URL(string: "https://cdn.example.com/Manual-3.0.0.dmg"))
-        XCTAssertEqual(apps.first?.updateURLIsDirectDownload, true)
-    }
-
-    func testUsesRecipeToDetectLatestVersionWithoutSearching() throws {
-        let recipe = UpdateRecipe(
+    func testHTMLRecipeDetectsLatestVersionAndRelativePackageURLWithoutSearching() throws {
+        let recipe = makeHTMLRecipe(
             id: "net.freemacsoft.AppCleaner",
             name: "AppCleaner",
-            recipePrompt: "Use the official AppCleaner downloads section on freemacsoft.net.",
-            match: UpdateRecipe.Match(
-                bundleIdentifier: "net.freemacsoft.AppCleaner",
-                appName: nil,
-                officialHost: "freemacsoft.net"
-            ),
-            checks: [
-                UpdateRecipe.Check(
-                    url: URL(string: "https://freemacsoft.net/appcleaner/")!,
-                    extract: UpdateRecipe.Extract(
-                        type: .regex,
-                        pattern: #"Version\s+([0-9]+(?:\.[0-9A-Za-z]+){1,5})"#,
-                        versionGroup: 1
-                    )
-                ),
-            ],
-            updatePageURL: URL(string: "https://freemacsoft.net/appcleaner/")!,
-            download: UpdateRecipe.Download(
+            checkURL: "https://freemacsoft.net/appcleaner/",
+            pattern: #"Version\s+([0-9]+(?:\.[0-9A-Za-z]+){1,5})"#,
+            select: .max,
+            download: UpdateRecipe.HTMLDownload(
                 url: nil,
-                sourceURL: URL(string: "https://freemacsoft.net/appcleaner/")!,
-                pattern: #"href="([^"]*AppCleaner_3\.6\.8\.zip)""#,
-                urlGroup: 1
+                pattern: #"href="([^"]*AppCleaner_[0-9.]+\.zip)""#
             )
         )
         let checker = SelfHostedUpdateChecker(
-            sourceStore: SelfUpdateSourceStore(storeURL: temporaryURL()),
             googleSearcher: FailingSelfUpdateSearcher(),
             recipeStore: StubUpdateRecipeStore(recipes: [recipe]),
             fetchData: { url in
@@ -322,7 +92,9 @@ final class SelfHostedUpdateCheckerTests: XCTestCase {
             }
         )
 
-        let apps = try checker.checkUpdates(for: [makeAppCleaner(shortVersion: "3.6")])
+        let apps = try checker.checkUpdates(for: [
+            makeManualApp(bundleIdentifier: "net.freemacsoft.AppCleaner", name: "AppCleaner", shortVersion: "3.6"),
+        ])
 
         XCTAssertEqual(
             apps.first?.updateStatus,
@@ -332,41 +104,34 @@ final class SelfHostedUpdateCheckerTests: XCTestCase {
         XCTAssertEqual(apps.first?.updateURLIsDirectDownload, true)
     }
 
-    func testExplicitRecipeDownloadPrefersPackageMatchingLatestVersion() throws {
-        let recipe = UpdateRecipe(
-            id: "com.example.manual",
-            name: "Manual",
-            recipePrompt: "Prefer the package URL matching the latest detected version.",
-            match: UpdateRecipe.Match(
-                bundleIdentifier: "com.example.manual",
-                appName: "Manual",
-                officialHost: "example.com"
-            ),
-            checks: [
-                UpdateRecipe.Check(
-                    url: URL(string: "https://example.com/appcast.xml")!,
-                    extract: UpdateRecipe.Extract(
-                        type: .regex,
-                        pattern: #"sparkle:version="([0-9]+(?:\.[0-9A-Za-z]+){1,5})""#,
-                        versionGroup: 1
-                    )
-                ),
-            ],
-            updatePageURL: URL(string: "https://example.com/download")!,
-            download: UpdateRecipe.Download(
-                url: nil,
-                sourceURL: URL(string: "https://example.com/appcast.xml")!,
-                pattern: #"url="([^"]*Manual-[^"]+\.zip)""#,
-                urlGroup: 1
-            )
+    func testMarksAppUpToDateWhenRecipeVersionMatchesInstalledVersion() throws {
+        let checker = SelfHostedUpdateChecker(
+            googleSearcher: FailingSelfUpdateSearcher(),
+            recipeStore: StubUpdateRecipeStore(recipes: [
+                makeHTMLRecipe(checkURL: "https://example.com/latest", pattern: #"version: ([0-9.]+)"#),
+            ]),
+            fetchData: { _ in Data("version: 1.0".utf8) }
+        )
+
+        let apps = try checker.checkUpdates(for: [makeManualApp(shortVersion: "1.0")])
+
+        XCTAssertEqual(apps.first?.updateStatus, .upToDate)
+        XCTAssertEqual(apps.first?.updateURLIsDirectDownload, false)
+    }
+
+    func testRecipeDownloadPrefersPackageMatchingLatestVersion() throws {
+        let recipe = makeHTMLRecipe(
+            checkURL: "https://example.com/appcast.xml",
+            pattern: #"sparkle:version="([0-9]+(?:\.[0-9A-Za-z]+){1,5})""#,
+            select: .max,
+            download: UpdateRecipe.HTMLDownload(url: nil, pattern: #"url="([^"]*Manual-[^"]+\.zip)""#)
         )
         let checker = SelfHostedUpdateChecker(
-            sourceStore: SelfUpdateSourceStore(storeURL: temporaryURL()),
             googleSearcher: FailingSelfUpdateSearcher(),
             recipeStore: StubUpdateRecipeStore(recipes: [recipe]),
             fetchData: { _ in Data("""
-            <enclosure url="https://example.com/Manual-1_0_0.zip" sparkle:version="1.0.0" />
-            <enclosure url="https://example.com/Manual-2_0_0.zip" sparkle:version="2.0.0" />
+            <enclosure url="https://example.com/Manual-1.0.0.zip" sparkle:version="1.0.0" />
+            <enclosure url="https://example.com/Manual-2.0.0.zip" sparkle:version="2.0.0" />
             """.utf8) }
         )
 
@@ -376,40 +141,22 @@ final class SelfHostedUpdateCheckerTests: XCTestCase {
             apps.first?.updateStatus,
             .updateAvailable(installedVersion: "1.0.0", latestVersion: "2.0.0")
         )
-        XCTAssertEqual(apps.first?.updateURL, URL(string: "https://example.com/Manual-2_0_0.zip"))
+        XCTAssertEqual(apps.first?.updateURL, URL(string: "https://example.com/Manual-2.0.0.zip"))
         XCTAssertEqual(apps.first?.updateURLIsDirectDownload, true)
     }
 
-    func testExplicitRecipeDownloadPrefersCurrentCPUArchitecturePackage() throws {
-        let recipe = UpdateRecipe(
+    func testRecipeDownloadPrefersCurrentCPUArchitecturePackage() throws {
+        let recipe = makeHTMLRecipe(
             id: "com.example.arch",
             name: "ArchApp",
-            recipePrompt: "Prefer the package matching the current CPU architecture.",
-            match: UpdateRecipe.Match(
-                bundleIdentifier: "com.example.arch",
-                appName: "ArchApp",
-                officialHost: "example.com"
-            ),
-            checks: [
-                UpdateRecipe.Check(
-                    url: URL(string: "https://example.com/releases/latest")!,
-                    extract: UpdateRecipe.Extract(
-                        type: .regex,
-                        pattern: #"tag_name"\s*:\s*"v?([0-9]+(?:\.[0-9A-Za-z]+){1,5})""#,
-                        versionGroup: 1
-                    )
-                ),
-            ],
-            updatePageURL: URL(string: "https://example.com/releases")!,
-            download: UpdateRecipe.Download(
+            checkURL: "https://example.com/releases/latest",
+            pattern: #""tag_name"\s*:\s*"v?([0-9]+(?:\.[0-9A-Za-z]+){1,5})""#,
+            download: UpdateRecipe.HTMLDownload(
                 url: nil,
-                sourceURL: URL(string: "https://example.com/releases/latest")!,
-                pattern: #"browser_download_url"\s*:\s*"([^"]*macos[^"]*\.dmg)""#,
-                urlGroup: 1
+                pattern: #""browser_download_url"\s*:\s*"([^"]*macos[^"]*\.dmg)""#
             )
         )
         let checker = SelfHostedUpdateChecker(
-            sourceStore: SelfUpdateSourceStore(storeURL: temporaryURL()),
             googleSearcher: FailingSelfUpdateSearcher(),
             recipeStore: StubUpdateRecipeStore(recipes: [recipe]),
             fetchData: { _ in Data("""
@@ -436,38 +183,20 @@ final class SelfHostedUpdateCheckerTests: XCTestCase {
         XCTAssertEqual(apps.first?.updateURLIsDirectDownload, true)
     }
 
-    func testExplicitRecipeDownloadPrefersCurrentMacOSVersionPackage() throws {
+    func testRecipeDownloadPrefersCurrentMacOSVersionPackage() throws {
         let currentMajorVersion = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
         let futureMajorVersion = currentMajorVersion + 1
-        let recipe = UpdateRecipe(
+        let recipe = makeHTMLRecipe(
             id: "com.example.system-version",
             name: "SystemVersionApp",
-            recipePrompt: "Prefer the package matching the current macOS version.",
-            match: UpdateRecipe.Match(
-                bundleIdentifier: "com.example.system-version",
-                appName: "SystemVersionApp",
-                officialHost: "example.com"
-            ),
-            checks: [
-                UpdateRecipe.Check(
-                    url: URL(string: "https://example.com/releases/latest")!,
-                    extract: UpdateRecipe.Extract(
-                        type: .regex,
-                        pattern: #"tag_name"\s*:\s*"v?([0-9]+(?:\.[0-9A-Za-z]+){1,5})"#,
-                        versionGroup: 1
-                    )
-                ),
-            ],
-            updatePageURL: URL(string: "https://example.com/releases")!,
-            download: UpdateRecipe.Download(
+            checkURL: "https://example.com/releases/latest",
+            pattern: #""tag_name"\s*:\s*"v?([0-9]+(?:\.[0-9A-Za-z]+){1,5})""#,
+            download: UpdateRecipe.HTMLDownload(
                 url: nil,
-                sourceURL: URL(string: "https://example.com/releases/latest")!,
-                pattern: #"browser_download_url"\s*:\s*"([^"]*\.dmg)"#,
-                urlGroup: 1
+                pattern: #""browser_download_url"\s*:\s*"([^"]*\.dmg)""#
             )
         )
         let checker = SelfHostedUpdateChecker(
-            sourceStore: SelfUpdateSourceStore(storeURL: temporaryURL()),
             googleSearcher: FailingSelfUpdateSearcher(),
             recipeStore: StubUpdateRecipeStore(recipes: [recipe]),
             fetchData: { _ in Data("""
@@ -496,37 +225,19 @@ final class SelfHostedUpdateCheckerTests: XCTestCase {
         XCTAssertEqual(apps.first?.updateURLIsDirectDownload, true)
     }
 
-    func testRecipeDownloadSourceURLTemplateUsesLatestVersion() throws {
-        let recipe = UpdateRecipe(
+    func testHTMLDownloadURLTemplateUsesLatestVersion() throws {
+        let recipe = makeHTMLRecipe(
             id: "com.example.template",
             name: "Template",
-            recipePrompt: "Use the detected version in the release directory URL.",
-            match: UpdateRecipe.Match(
-                bundleIdentifier: "com.example.template",
-                appName: "Template",
-                officialHost: "example.com"
-            ),
-            checks: [
-                UpdateRecipe.Check(
-                    url: URL(string: "https://example.com/releases/")!,
-                    extract: UpdateRecipe.Extract(
-                        type: .regex,
-                        pattern: #"href="([0-9]+\.[0-9]+)/""#,
-                        versionGroup: 1
-                    )
-                ),
-            ],
-            updatePageURL: URL(string: "https://example.com/releases/")!,
-            download: UpdateRecipe.Download(
-                url: nil,
-                sourceURL: nil,
-                sourceURLTemplate: "https://example.com/releases/{version}/",
-                pattern: #"href="([^"]+arm64\.dmg)""#,
-                urlGroup: 1
+            checkURL: "https://example.com/releases/",
+            pattern: #"href="([0-9]+\.[0-9]+)/""#,
+            select: .max,
+            download: UpdateRecipe.HTMLDownload(
+                url: "https://example.com/releases/{version}/",
+                pattern: #"href="([^"]+arm64\.dmg)""#
             )
         )
         let checker = SelfHostedUpdateChecker(
-            sourceStore: SelfUpdateSourceStore(storeURL: temporaryURL()),
             googleSearcher: FailingSelfUpdateSearcher(),
             recipeStore: StubUpdateRecipeStore(recipes: [recipe]),
             fetchData: { url in
@@ -546,56 +257,371 @@ final class SelfHostedUpdateCheckerTests: XCTestCase {
         XCTAssertEqual(apps.first?.updateURLIsDirectDownload, true)
     }
 
-    func testRecipeFetchFailureIsReportedAsCheckFailure() throws {
-        let recipe = UpdateRecipe(
-            id: "com.example.failure",
-            name: "Failure",
-            recipePrompt: nil,
-            match: UpdateRecipe.Match(
-                bundleIdentifier: "com.example.failure",
-                appName: "Failure",
-                officialHost: "example.com"
-            ),
-            checks: [
-                UpdateRecipe.Check(
-                    url: URL(string: "https://example.com/latest")!,
-                    extract: UpdateRecipe.Extract(
-                        type: .regex,
-                        pattern: #"version: ([0-9.]+)"#,
-                        versionGroup: 1
-                    )
-                ),
-            ],
-            updatePageURL: URL(string: "https://example.com/download")!,
-            download: nil
+    func testFixedPackageURLOverridesSourcePackageAndExpandsVersion() throws {
+        let recipe = makeHTMLRecipe(
+            checkURL: "https://example.com/latest",
+            pattern: #"version: ([0-9.]+)"#,
+            download: UpdateRecipe.HTMLDownload(url: nil, pattern: #"(https://example\.com/Other-[0-9.]+\.dmg)"#),
+            packageURL: "https://cdn.example.com/Manual-{version}.dmg"
         )
         let checker = SelfHostedUpdateChecker(
-            sourceStore: SelfUpdateSourceStore(storeURL: temporaryURL()),
             googleSearcher: FailingSelfUpdateSearcher(),
             recipeStore: StubUpdateRecipeStore(recipes: [recipe]),
-            fetchData: { _ in throw URLError(.badServerResponse) }
+            fetchData: { _ in Data("version: 2.0 https://example.com/Other-2.0.dmg".utf8) }
         )
 
-        let apps = try checker.checkUpdates(for: [
-            makeManualApp(bundleIdentifier: "com.example.failure", name: "Failure"),
-        ])
+        let apps = try checker.checkUpdates(for: [makeManualApp(shortVersion: "1.0")])
 
-        guard case .checkFailed = apps.first?.updateStatus else {
-            return XCTFail("Recipe request failures should be reported as check failures")
+        XCTAssertEqual(apps.first?.updateURL, URL(string: "https://cdn.example.com/Manual-2.0.dmg"))
+        XCTAssertEqual(apps.first?.updateURLIsDirectDownload, true)
+    }
+
+    func testFixedPackageURLSelectsCurrentArchitecture() throws {
+        let recipe = makeHTMLRecipe(
+            checkURL: "https://example.com/latest",
+            pattern: #"version: ([0-9.]+)"#,
+            packageURL: ArchString(perArchitecture: [
+                "arm64": "https://cdn.example.com/Manual-{version}-arm64.dmg",
+                "x86_64": "https://cdn.example.com/Manual-{version}-x64.dmg",
+            ])
+        )
+        let checker = SelfHostedUpdateChecker(
+            googleSearcher: FailingSelfUpdateSearcher(),
+            recipeStore: StubUpdateRecipeStore(recipes: [recipe]),
+            fetchData: { _ in Data("version: 2.0".utf8) }
+        )
+
+        let apps = try checker.checkUpdates(for: [makeManualApp(shortVersion: "1.0")])
+
+        switch PackageTargetArchitecture.current {
+        case .appleSilicon:
+            XCTAssertEqual(apps.first?.updateURL, URL(string: "https://cdn.example.com/Manual-2.0-arm64.dmg"))
+        case .intel:
+            XCTAssertEqual(apps.first?.updateURL, URL(string: "https://cdn.example.com/Manual-2.0-x64.dmg"))
         }
     }
 
-    func testBundledTypelessRecipeDetectsMacArmPackageURL() throws {
-        let recipes = try FileUpdateRecipeStore(
-            builtInDirectoryURLs: [
-                URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
-                    .appendingPathComponent("Resources/UpdateRecipes", isDirectory: true),
-            ],
-            userDirectoryURL: temporaryRecipeDirectory()
-        ).load()
-        let recipe = try XCTUnwrap(recipes.first { $0.id == "now.typeless.desktop" })
+    func testCheckURLWithoutCurrentArchitectureIsReportedAsUnsupported() throws {
+        let otherArchitecture = PackageTargetArchitecture.current == .appleSilicon ? "x86_64" : "arm64"
+        let recipe = UpdateRecipe(
+            id: "com.example.manual",
+            name: "Manual",
+            match: UpdateRecipe.Match(bundleIdentifier: "com.example.manual"),
+            source: .html(
+                checks: [
+                    UpdateRecipe.HTMLCheck(
+                        url: ArchString(perArchitecture: [otherArchitecture: "https://example.com/other"]),
+                        pattern: #"version: ([0-9.]+)"#
+                    ),
+                ],
+                select: .first,
+                download: nil
+            )
+        )
         let checker = SelfHostedUpdateChecker(
-            sourceStore: SelfUpdateSourceStore(storeURL: temporaryURL()),
+            googleSearcher: FailingSelfUpdateSearcher(),
+            recipeStore: StubUpdateRecipeStore(recipes: [recipe]),
+            fetchData: { url in
+                XCTFail("不应请求其他架构的地址：\(url)")
+                return Data()
+            }
+        )
+
+        let apps = try checker.checkUpdates(for: [makeManualApp()])
+
+        guard case .unsupported = apps.first?.updateStatus else {
+            return XCTFail("当前架构没有可用来源时应为不支持，实际为 \(String(describing: apps.first?.updateStatus))")
+        }
+    }
+
+    func testRecipeFetchFailureIsReportedAsCheckFailure() throws {
+        let checker = SelfHostedUpdateChecker(
+            googleSearcher: FailingSelfUpdateSearcher(),
+            recipeStore: StubUpdateRecipeStore(recipes: [
+                makeHTMLRecipe(checkURL: "https://example.com/latest", pattern: #"version: ([0-9.]+)"#),
+            ]),
+            fetchData: { _ in throw URLError(.badServerResponse) }
+        )
+
+        let apps = try checker.checkUpdates(for: [makeManualApp()])
+
+        guard case .checkFailed = apps.first?.updateStatus else {
+            return XCTFail("Recipe 请求失败应报告为检查失败，实际为 \(String(describing: apps.first?.updateStatus))")
+        }
+    }
+
+    func testRecipeWithoutVersionMatchIsReportedAsCheckFailure() throws {
+        let checker = SelfHostedUpdateChecker(
+            googleSearcher: FailingSelfUpdateSearcher(),
+            recipeStore: StubUpdateRecipeStore(recipes: [
+                makeHTMLRecipe(checkURL: "https://example.com/latest", pattern: #"version: ([0-9.]+)"#),
+            ]),
+            fetchData: { _ in Data("nothing here".utf8) }
+        )
+
+        let apps = try checker.checkUpdates(for: [makeManualApp()])
+
+        guard case .checkFailed = apps.first?.updateStatus else {
+            return XCTFail("取不到版本号应报告为检查失败，实际为 \(String(describing: apps.first?.updateStatus))")
+        }
+    }
+
+    func testSharedURLIsFetchedOnceAcrossAppsInOneCheck() throws {
+        let log = FetchLog()
+        let recipes = ["com.example.one", "com.example.two"].map {
+            makeHTMLRecipe(
+                id: $0,
+                name: $0,
+                checkURL: "https://example.com/shared",
+                pattern: #"version: ([0-9.]+)"#
+            )
+        }
+        let checker = SelfHostedUpdateChecker(
+            googleSearcher: FailingSelfUpdateSearcher(),
+            recipeStore: StubUpdateRecipeStore(recipes: recipes),
+            fetchData: { url in
+                log.record(url)
+                return Data("version: 2.0".utf8)
+            }
+        )
+
+        let apps = try checker.checkUpdates(for: [
+            makeManualApp(bundleIdentifier: "com.example.one", name: "One"),
+            makeManualApp(bundleIdentifier: "com.example.two", name: "Two"),
+        ])
+
+        XCTAssertEqual(
+            apps.map(\.updateStatus),
+            [
+                .updateAvailable(installedVersion: "1.0", latestVersion: "2.0"),
+                .updateAvailable(installedVersion: "1.0", latestVersion: "2.0"),
+            ]
+        )
+        XCTAssertEqual(log.urls, [URL(string: "https://example.com/shared")!])
+    }
+
+    // MARK: - 结构化来源
+
+    func testGitHubReleaseSourceChoosesPackageForCurrentArchitecture() throws {
+        let recipe = UpdateRecipe(
+            id: "2dust.v2rayN",
+            name: "v2rayN",
+            match: UpdateRecipe.Match(bundleIdentifier: "2dust.v2rayN"),
+            source: .githubRelease(repo: "2dust/v2rayN", tagPattern: nil, asset: nil)
+        )
+        let checker = SelfHostedUpdateChecker(
+            googleSearcher: FailingSelfUpdateSearcher(),
+            recipeStore: StubUpdateRecipeStore(recipes: [recipe]),
+            fetchData: { url in
+                XCTAssertEqual(url, URL(string: "https://api.github.com/repos/2dust/v2rayN/releases/latest")!)
+                return Data("""
+                {
+                  "tag_name": "v7.22.7",
+                  "assets": [
+                    { "browser_download_url": "https://github.com/2dust/v2rayN/releases/download/7.22.7/v2rayN-windows-64.zip" },
+                    { "browser_download_url": "https://github.com/2dust/v2rayN/releases/download/7.22.7/v2rayN-macos-64.dmg" },
+                    { "browser_download_url": "https://github.com/2dust/v2rayN/releases/download/7.22.7/v2rayN-macos-arm64.dmg" }
+                  ]
+                }
+                """.utf8)
+            }
+        )
+
+        let apps = try checker.checkUpdates(for: [
+            makeManualApp(bundleIdentifier: "2dust.v2rayN", name: "v2rayN", shortVersion: "7.20.4"),
+        ])
+
+        XCTAssertEqual(
+            apps.first?.updateStatus,
+            .updateAvailable(installedVersion: "7.20.4", latestVersion: "7.22.7")
+        )
+        switch PackageTargetArchitecture.current {
+        case .appleSilicon:
+            XCTAssertEqual(
+                apps.first?.updateURL,
+                URL(string: "https://github.com/2dust/v2rayN/releases/download/7.22.7/v2rayN-macos-arm64.dmg")
+            )
+        case .intel:
+            XCTAssertEqual(
+                apps.first?.updateURL,
+                URL(string: "https://github.com/2dust/v2rayN/releases/download/7.22.7/v2rayN-macos-64.dmg")
+            )
+        }
+        XCTAssertEqual(apps.first?.updateURLIsDirectDownload, true)
+    }
+
+    func testRedirectSourceUsesResolvedFinalPackageURL() throws {
+        let updateURL = URL(string: "https://example.com/download/latest")!
+        let finalURL = URL(string: "https://cdn.example.com/Manual-4.2.0.pkg")!
+        let recipe = UpdateRecipe(
+            id: "com.example.manual",
+            name: "Manual",
+            match: UpdateRecipe.Match(bundleIdentifier: "com.example.manual"),
+            source: .redirect(url: ArchString(updateURL.absoluteString), versionPattern: nil)
+        )
+        let checker = SelfHostedUpdateChecker(
+            googleSearcher: FailingSelfUpdateSearcher(),
+            recipeStore: StubUpdateRecipeStore(recipes: [recipe]),
+            fetchData: { url in
+                XCTFail("Redirect 来源不应抓取页面：\(url)")
+                return Data()
+            },
+            resolveFinalURL: { url in
+                XCTAssertEqual(url, updateURL)
+                return finalURL
+            }
+        )
+
+        let apps = try checker.checkUpdates(for: [makeManualApp(shortVersion: "4.1.0")])
+
+        XCTAssertEqual(
+            apps.first?.updateStatus,
+            .updateAvailable(installedVersion: "4.1.0", latestVersion: "4.2.0")
+        )
+        XCTAssertEqual(apps.first?.updateURL, finalURL)
+        XCTAssertEqual(apps.first?.updateURLIsDirectDownload, true)
+    }
+
+    // MARK: - none
+
+    func testNoPublicChannelFallsBackToManualInputWithoutSearchingOrFetching() throws {
+        let recipe = UpdateRecipe(
+            id: "com.example.manual",
+            name: "Manual",
+            match: UpdateRecipe.Match(bundleIdentifier: "com.example.manual"),
+            source: .none(reason: .noPublicChannel),
+            updatePageURL: URL(string: "https://example.com/download")!
+        )
+        let checker = SelfHostedUpdateChecker(
+            googleSearcher: FailingSelfUpdateSearcher(),
+            recipeStore: StubUpdateRecipeStore(recipes: [recipe]),
+            fetchData: { url in
+                XCTFail("none 来源不应抓取：\(url)")
+                return Data()
+            }
+        )
+
+        let apps = try checker.checkUpdates(for: [makeManualApp()])
+
+        XCTAssertEqual(apps.first?.updateStatus, .needsManualUpdateURL)
+        XCTAssertEqual(apps.first?.updateURL, URL(string: "https://example.com/download"))
+    }
+
+    func testBundledAndSelfUpdatingNoneSourcesAreUnsupportedWithoutManualInput() throws {
+        for reason in [UpdateRecipe.NoneReason.bundled, .selfUpdatesOnly] {
+            let recipe = UpdateRecipe(
+                id: "com.example.manual",
+                name: "Manual",
+                match: UpdateRecipe.Match(bundleIdentifier: "com.example.manual"),
+                source: .none(reason: reason)
+            )
+            let checker = SelfHostedUpdateChecker(
+                googleSearcher: FailingSelfUpdateSearcher(),
+                recipeStore: StubUpdateRecipeStore(recipes: [recipe]),
+                fetchData: { _ in
+                    XCTFail("none 来源不应抓取")
+                    return Data()
+                }
+            )
+
+            let apps = try checker.checkUpdates(for: [makeManualApp()])
+
+            guard case .unsupported = apps.first?.updateStatus else {
+                return XCTFail("\(reason) 应标记为不支持，实际为 \(String(describing: apps.first?.updateStatus))")
+            }
+        }
+    }
+
+    // MARK: - heuristic（用户确认的网址）
+
+    func testHeuristicWebPageRecipeDetectsVersionAndPackageURL() throws {
+        let pageURL = URL(string: "https://example.com/download")!
+        let checker = SelfHostedUpdateChecker(
+            googleSearcher: FailingSelfUpdateSearcher(),
+            recipeStore: StubUpdateRecipeStore(recipes: [makeHeuristicRecipe(url: pageURL, detector: .webPage)]),
+            fetchData: { url in
+                XCTAssertEqual(url, pageURL)
+                return Data("""
+                <h1>Manual</h1>
+                <p>Download version 2.4.0</p>
+                <a href="/downloads/Manual-2.4.0.dmg">Download for macOS</a>
+                """.utf8)
+            }
+        )
+
+        let apps = try checker.checkUpdates(for: [makeManualApp(shortVersion: "2.3.0")])
+
+        XCTAssertEqual(
+            apps.first?.updateStatus,
+            .updateAvailable(installedVersion: "2.3.0", latestVersion: "2.4.0")
+        )
+        XCTAssertEqual(apps.first?.updateURL, URL(string: "https://example.com/downloads/Manual-2.4.0.dmg"))
+        XCTAssertEqual(apps.first?.updateURLIsDirectDownload, true)
+    }
+
+    func testHeuristicWebPageRecipeWithoutVersionIsUndetectable() throws {
+        let pageURL = URL(string: "https://example.com/download")!
+        let checker = SelfHostedUpdateChecker(
+            googleSearcher: FailingSelfUpdateSearcher(),
+            recipeStore: StubUpdateRecipeStore(recipes: [makeHeuristicRecipe(url: pageURL, detector: .webPage)]),
+            fetchData: { _ in Data("Download the latest build".utf8) }
+        )
+
+        let apps = try checker.checkUpdates(for: [makeManualApp()])
+
+        XCTAssertEqual(apps.first?.updateStatus, .undetectable)
+        XCTAssertEqual(apps.first?.updateURL, pageURL)
+    }
+
+    func testHeuristicJSONRecipeDetectsVersionAndPackageURL() throws {
+        let apiURL = URL(string: "https://example.com/api/latest")!
+        let checker = SelfHostedUpdateChecker(
+            googleSearcher: FailingSelfUpdateSearcher(),
+            recipeStore: StubUpdateRecipeStore(recipes: [makeHeuristicRecipe(url: apiURL, detector: .json)]),
+            fetchData: { _ in Data("""
+            {
+              "latestVersion": "3.1.0",
+              "downloadUrl": "https://cdn.example.com/Manual-3.1.0.dmg"
+            }
+            """.utf8) }
+        )
+
+        let apps = try checker.checkUpdates(for: [makeManualApp(shortVersion: "3.0.0")])
+
+        XCTAssertEqual(
+            apps.first?.updateStatus,
+            .updateAvailable(installedVersion: "3.0.0", latestVersion: "3.1.0")
+        )
+        XCTAssertEqual(apps.first?.updateURL, URL(string: "https://cdn.example.com/Manual-3.1.0.dmg"))
+        XCTAssertEqual(apps.first?.updateURLIsDirectDownload, true)
+    }
+
+    func testHeuristicWithoutDetectorTriesGenericDetectors() throws {
+        let apiURL = URL(string: "https://example.com/api/latest")!
+        let checker = SelfHostedUpdateChecker(
+            googleSearcher: FailingSelfUpdateSearcher(),
+            recipeStore: StubUpdateRecipeStore(recipes: [makeHeuristicRecipe(url: apiURL, detector: nil)]),
+            fetchData: { _ in Data("""
+            {
+              "latestVersion": "3.1.0",
+              "downloadUrl": "https://cdn.example.com/Manual-3.1.0.dmg"
+            }
+            """.utf8) }
+        )
+
+        let apps = try checker.checkUpdates(for: [makeManualApp(shortVersion: "3.0.0")])
+
+        XCTAssertEqual(
+            apps.first?.updateStatus,
+            .updateAvailable(installedVersion: "3.0.0", latestVersion: "3.1.0")
+        )
+    }
+
+    // MARK: - 随包发布的 Recipe
+
+    func testBundledTypelessRecipeDetectsMacArmPackageURL() throws {
+        let recipe = try bundledRecipe(id: "now.typeless.desktop")
+        let checker = SelfHostedUpdateChecker(
             googleSearcher: FailingSelfUpdateSearcher(),
             recipeStore: StubUpdateRecipeStore(recipes: [recipe]),
             fetchData: { url in
@@ -628,16 +654,8 @@ final class SelfHostedUpdateCheckerTests: XCTestCase {
     }
 
     func testBundledFlClashRecipePrefersMacArmPackageURL() throws {
-        let recipes = try FileUpdateRecipeStore(
-            builtInDirectoryURLs: [
-                URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
-                    .appendingPathComponent("Resources/UpdateRecipes", isDirectory: true),
-            ],
-            userDirectoryURL: temporaryRecipeDirectory()
-        ).load()
-        let recipe = try XCTUnwrap(recipes.first { $0.id == "com.follow.clash" })
+        let recipe = try bundledRecipe(id: "com.follow.clash")
         let checker = SelfHostedUpdateChecker(
-            sourceStore: SelfUpdateSourceStore(storeURL: temporaryURL()),
             googleSearcher: FailingSelfUpdateSearcher(),
             recipeStore: StubUpdateRecipeStore(recipes: [recipe]),
             fetchData: { url in
@@ -666,16 +684,8 @@ final class SelfHostedUpdateCheckerTests: XCTestCase {
     }
 
     func testBundledSniffnetRecipeDetectsAppleSiliconPackageURL() throws {
-        let recipes = try FileUpdateRecipeStore(
-            builtInDirectoryURLs: [
-                URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
-                    .appendingPathComponent("Resources/UpdateRecipes", isDirectory: true),
-            ],
-            userDirectoryURL: temporaryRecipeDirectory()
-        ).load()
-        let recipe = try XCTUnwrap(recipes.first { $0.id == "io.github.gyulyvgc.sniffnet" })
+        let recipe = try bundledRecipe(id: "io.github.gyulyvgc.sniffnet")
         let checker = SelfHostedUpdateChecker(
-            sourceStore: SelfUpdateSourceStore(storeURL: temporaryURL()),
             googleSearcher: FailingSelfUpdateSearcher(),
             recipeStore: StubUpdateRecipeStore(recipes: [recipe]),
             fetchData: { url in
@@ -704,16 +714,8 @@ final class SelfHostedUpdateCheckerTests: XCTestCase {
     }
 
     func testBundledV2rayNRecipePrefersMacArmPackageURL() throws {
-        let recipes = try FileUpdateRecipeStore(
-            builtInDirectoryURLs: [
-                URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
-                    .appendingPathComponent("Resources/UpdateRecipes", isDirectory: true),
-            ],
-            userDirectoryURL: temporaryRecipeDirectory()
-        ).load()
-        let recipe = try XCTUnwrap(recipes.first { $0.id == "2dust.v2rayN" })
+        let recipe = try bundledRecipe(id: "2dust.v2rayN")
         let checker = SelfHostedUpdateChecker(
-            sourceStore: SelfUpdateSourceStore(storeURL: temporaryURL()),
             googleSearcher: FailingSelfUpdateSearcher(),
             recipeStore: StubUpdateRecipeStore(recipes: [recipe]),
             fetchData: { url in
@@ -741,51 +743,172 @@ final class SelfHostedUpdateCheckerTests: XCTestCase {
         XCTAssertEqual(apps.first?.updateURLIsDirectDownload, true)
     }
 
-    func testEmptyRecipeFallsBackToManualInputWithoutSearching() throws {
-        let recipe = UpdateRecipe(
-            id: "com.example.manual",
-            name: "Manual",
-            recipePrompt: "This app is known, but it has no stable public version endpoint.",
-            match: UpdateRecipe.Match(
-                bundleIdentifier: "com.example.manual",
-                appName: "Manual",
-                officialHost: nil
-            ),
-            checks: [],
-            updatePageURL: URL(string: "https://example.com/download")!
-        )
-        let checker = SelfHostedUpdateChecker(
-            sourceStore: SelfUpdateSourceStore(storeURL: temporaryURL()),
-            googleSearcher: FailingSelfUpdateSearcher(),
-            recipeStore: StubUpdateRecipeStore(recipes: [recipe]),
-            fetchData: { _ in
-                XCTFail("Empty recipes should not fetch version pages")
-                return Data()
-            }
+    // MARK: - 直接使用检测器
+
+    func testGitHubDetectorPrefersAppleSiliconPackage() throws {
+        let detector = GitHubReleaseUpdateDetector(targetArchitecture: .appleSilicon) { url in
+            XCTAssertEqual(url, URL(string: "https://api.github.com/repos/2dust/v2rayN/releases/latest")!)
+            return Self.v2rayNReleaseJSON
+        }
+
+        let release = try detector.detectRelease(
+            for: makeManualApp(),
+            updateURL: URL(string: "https://github.com/2dust/v2rayN/releases")!
         )
 
-        let apps = try checker.checkUpdates(for: [makeManualApp()])
-
-        XCTAssertEqual(apps.first?.updateStatus, .needsManualUpdateURL)
-        XCTAssertEqual(apps.first?.updateURL, URL(string: "https://example.com/download"))
+        XCTAssertEqual(release?.latestVersion, "7.22.7")
+        XCTAssertEqual(
+            release?.packageURL,
+            URL(string: "https://github.com/2dust/v2rayN/releases/download/7.22.7/v2rayN-macos-arm64.dmg")
+        )
     }
 
-    func testMarksSavedUpdateURLAsUndetectableWhenPageHasNoVersion() throws {
-        let store = SelfUpdateSourceStore(storeURL: temporaryURL())
-        try store.save(SelfUpdateSourceRecord(app: makeManualApp(), updateURL: URL(string: "https://example.com/download")!))
-        let checker = SelfHostedUpdateChecker(
-            sourceStore: store,
-            googleSearcher: StubSelfUpdateSearcher(result: nil),
-            detectors: [
-                GenericWebPageUpdateDetector(fetchData: { _ in Data("Download the latest build".utf8) }),
-            ],
-            fetchData: { _ in Data("Download the latest build".utf8) }
+    func testGitHubDetectorPrefersIntelPackageForIntelArchitecture() throws {
+        let detector = GitHubReleaseUpdateDetector(targetArchitecture: .intel) { _ in Self.v2rayNReleaseJSON }
+
+        let release = try detector.detectRelease(
+            for: makeManualApp(),
+            updateURL: URL(string: "https://github.com/2dust/v2rayN/releases")!
         )
 
-        let apps = try checker.checkUpdates(for: [makeManualApp()])
-
-        XCTAssertEqual(apps.first?.updateStatus, .undetectable)
+        XCTAssertEqual(
+            release?.packageURL,
+            URL(string: "https://github.com/2dust/v2rayN/releases/download/7.22.7/v2rayN-macos-64.dmg")
+        )
     }
+
+    func testGitHubDetectorIgnoresNonGitHubURL() throws {
+        let detector = GitHubReleaseUpdateDetector(targetArchitecture: .appleSilicon) { url in
+            XCTFail("非 GitHub 地址不应请求：\(url)")
+            return Data()
+        }
+
+        let release = try detector.detectRelease(
+            for: makeManualApp(),
+            updateURL: URL(string: "https://example.com/releases")!
+        )
+
+        XCTAssertNil(release)
+    }
+
+    func testSparkleDetectorPicksHighestVersionFromAppcast() throws {
+        let feedURL = URL(string: "https://example.com/appcast.xml")!
+        let detector = SparkleFeedUpdateDetector { url in
+            XCTAssertEqual(url, feedURL)
+            return Data("""
+            <?xml version="1.0" encoding="utf-8"?>
+            <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+              <channel>
+                <item>
+                  <enclosure sparkle:shortVersionString="2.5.0" url="https://example.com/Manual-2.5.0.zip" />
+                </item>
+                <item>
+                  <enclosure sparkle:shortVersionString="2.0.0" url="https://example.com/Manual-2.0.0.zip" />
+                </item>
+              </channel>
+            </rss>
+            """.utf8)
+        }
+
+        let release = try detector.detectRelease(for: makeManualApp(), updateURL: feedURL)
+
+        XCTAssertEqual(
+            release,
+            SelfHostedRelease(
+                latestVersion: "2.5.0",
+                packageURL: URL(string: "https://example.com/Manual-2.5.0.zip")
+            )
+        )
+    }
+
+    func testJSONDetectorExtractsVersionAndPackageFromAPIResponse() throws {
+        let detector = JSONAPIUpdateDetector { _ in Data("""
+        {
+          "latestVersion": "3.1.0",
+          "downloadUrl": "https://cdn.example.com/Manual-3.1.0.dmg"
+        }
+        """.utf8) }
+
+        let release = try detector.detectRelease(
+            for: makeManualApp(),
+            updateURL: URL(string: "https://example.com/api/latest")!
+        )
+
+        XCTAssertEqual(
+            release,
+            SelfHostedRelease(
+                latestVersion: "3.1.0",
+                packageURL: URL(string: "https://cdn.example.com/Manual-3.1.0.dmg")
+            )
+        )
+    }
+
+    func testJSONDetectorReturnsNilForNonJSONResponse() throws {
+        let detector = JSONAPIUpdateDetector { _ in Data("<html>Version 3.1.0</html>".utf8) }
+
+        let release = try detector.detectRelease(
+            for: makeManualApp(),
+            updateURL: URL(string: "https://example.com/api/latest")!
+        )
+
+        XCTAssertNil(release)
+    }
+
+    func testRedirectDetectorReadsVersionFromFinalPackageURL() throws {
+        let updateURL = URL(string: "https://example.com/download/latest")!
+        let finalURL = URL(string: "https://cdn.example.com/Manual-4.2.0.pkg")!
+        let detector = RedirectDownloadUpdateDetector { url in
+            XCTAssertEqual(url, updateURL)
+            return finalURL
+        }
+
+        let release = try detector.detectRelease(for: makeManualApp(), updateURL: updateURL)
+
+        XCTAssertEqual(release, SelfHostedRelease(latestVersion: "4.2.0", packageURL: finalURL))
+    }
+
+    func testRedirectDetectorIgnoresFinalURLThatIsNotAPackage() throws {
+        let detector = RedirectDownloadUpdateDetector { _ in URL(string: "https://example.com/landing")! }
+
+        let release = try detector.detectRelease(
+            for: makeManualApp(),
+            updateURL: URL(string: "https://example.com/download/latest")!
+        )
+
+        XCTAssertNil(release)
+    }
+
+    func testWebPageDetectorFindsVersionAndPackageLink() throws {
+        let pageURL = URL(string: "https://example.com/download")!
+        let detector = GenericWebPageUpdateDetector { _ in Data("""
+        <h1>Manual</h1>
+        <p>Download version 2.4.0</p>
+        <a href="/downloads/Manual-2.4.0.dmg">Download for macOS</a>
+        """.utf8) }
+
+        let release = try detector.detectRelease(for: makeManualApp(), updateURL: pageURL)
+
+        XCTAssertEqual(
+            release,
+            SelfHostedRelease(
+                latestVersion: "2.4.0",
+                packageURL: URL(string: "https://example.com/downloads/Manual-2.4.0.dmg")
+            )
+        )
+    }
+
+    func testWebPageDetectorReturnsNilWhenPageHasNoVersion() throws {
+        let detector = GenericWebPageUpdateDetector { _ in Data("Download the latest build".utf8) }
+
+        let release = try detector.detectRelease(
+            for: makeManualApp(),
+            updateURL: URL(string: "https://example.com/download")!
+        )
+
+        XCTAssertNil(release)
+    }
+
+    // MARK: - 搜索器
 
     func testTinyFishSearcherReturnsFirstAllowedCandidate() throws {
         let searcher = TinyFishSelfUpdateSearcher(apiKey: "sk-test") { url, headers in
@@ -813,6 +936,18 @@ final class SelfHostedUpdateCheckerTests: XCTestCase {
         XCTAssertEqual(url, URL(string: "https://example.com/download"))
     }
 
+    // MARK: - Helpers
+
+    private static let v2rayNReleaseJSON = Data("""
+    {
+      "tag_name": "v7.22.7",
+      "assets": [
+        { "browser_download_url": "https://github.com/2dust/v2rayN/releases/download/7.22.7/v2rayN-macos-64.dmg" },
+        { "browser_download_url": "https://github.com/2dust/v2rayN/releases/download/7.22.7/v2rayN-macos-arm64.dmg" }
+      ]
+    }
+    """.utf8)
+
     private func makeManualApp(
         bundleIdentifier: String = "com.example.manual",
         name: String = "Manual",
@@ -830,28 +965,65 @@ final class SelfHostedUpdateCheckerTests: XCTestCase {
         )
     }
 
-    private func makeAppCleaner(shortVersion: String) -> AppRecord {
-        AppRecord(
-            id: "net.freemacsoft.AppCleaner",
-            name: "AppCleaner",
-            bundleIdentifier: "net.freemacsoft.AppCleaner",
-            shortVersion: shortVersion,
-            buildVersion: nil,
-            path: URL(fileURLWithPath: "/Applications/AppCleaner.app"),
-            sizeBytes: 1,
-            installSource: .manual(reason: "unknown")
+    private func makeHTMLRecipe(
+        id: String = "com.example.manual",
+        name: String = "Manual",
+        checkURL: String,
+        pattern: String,
+        select: UpdateRecipe.HTMLSelect = .first,
+        download: UpdateRecipe.HTMLDownload? = nil,
+        packageURL: ArchString? = nil
+    ) -> UpdateRecipe {
+        UpdateRecipe(
+            id: id,
+            name: name,
+            match: UpdateRecipe.Match(bundleIdentifier: id),
+            source: .html(
+                checks: [UpdateRecipe.HTMLCheck(url: ArchString(checkURL), pattern: ArchString(pattern))],
+                select: select,
+                download: download
+            ),
+            packageURL: packageURL
         )
     }
 
-    private func temporaryURL() -> URL {
-        FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString)
-            .appendingPathExtension("json")
+    private func makeHeuristicRecipe(url: URL, detector: UpdateRecipe.HeuristicDetector?) -> UpdateRecipe {
+        UpdateRecipe(
+            id: "com.example.manual",
+            name: "Manual",
+            match: UpdateRecipe.Match(bundleIdentifier: "com.example.manual"),
+            source: .heuristic(url: url, detector: detector),
+            updatePageURL: url
+        )
     }
 
-    private func temporaryRecipeDirectory() -> URL {
-        FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    private func bundledRecipe(id: String) throws -> UpdateRecipe {
+        let report = try FileUpdateRecipeStore(
+            builtInDirectoryURLs: [
+                URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+                    .appendingPathComponent("Resources/UpdateRecipes", isDirectory: true),
+            ],
+            userDirectoryURL: FileManager.default.temporaryDirectory
+                .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        ).loadReport()
+        return try XCTUnwrap(report.recipes.first { $0.id == id })
+    }
+}
+
+private final class FetchLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [URL] = []
+
+    func record(_ url: URL) {
+        lock.lock()
+        recorded.append(url)
+        lock.unlock()
+    }
+
+    var urls: [URL] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recorded
     }
 }
 
@@ -860,6 +1032,12 @@ private struct StubSelfUpdateSearcher: SelfUpdateSearching {
 
     func searchOfficialWebsite(for app: AppRecord) throws -> URL? {
         result
+    }
+}
+
+private struct ThrowingSelfUpdateSearcher: SelfUpdateSearching {
+    func searchOfficialWebsite(for app: AppRecord) throws -> URL? {
+        throw URLError(.notConnectedToInternet)
     }
 }
 
@@ -873,15 +1051,9 @@ private struct FailingSelfUpdateSearcher: SelfUpdateSearching {
 private struct StubUpdateRecipeStore: UpdateRecipeStoring {
     let recipes: [UpdateRecipe]
 
-    func load() throws -> [UpdateRecipe] {
-        recipes
+    func loadReport() throws -> RecipeLoadReport {
+        RecipeLoadReport(recipes: recipes)
     }
-}
 
-private struct StubSelfHostedUpdateDetector: SelfHostedUpdateDetecting {
-    let release: SelfHostedRelease?
-
-    func detectRelease(for app: AppRecord, updateURL: URL) throws -> SelfHostedRelease? {
-        release
-    }
+    func saveUserRecipe(_ recipe: UpdateRecipe) throws {}
 }

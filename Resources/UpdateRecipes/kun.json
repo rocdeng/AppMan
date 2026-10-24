@@ -1,27 +1,24 @@
 {
+  "schemaVersion": 2,
   "id": "com.xingyuzhong.deepseekgui",
   "name": "Kun",
-  "recipePrompt": "这个规则用于检测 Kun。应用包内 app-update.yml 指向 kun-agent.com 官方更新源；latest-mac.yml 提供最新版本以及 x64/arm64 的 ZIP 和 DMG，下载时优先 arm64 DMG。",
+  "revision": 1,
+  "baseRevision": null,
+  "notes": "这个规则用于检测 Kun。应用包内 app-update.yml 指向 kun-agent.com 官方更新源；latest-mac.yml 提供最新版本以及 x64/arm64 的 ZIP 和 DMG，下载时优先 arm64 DMG。 【v2】按架构选择安装包：Apple Silicon 取 mac-arm64.dmg，Intel 取 mac-x64.dmg。",
   "match": {
     "bundleIdentifier": "com.xingyuzhong.deepseekgui",
-    "appName": "Kun",
-    "officialHost": "kun-agent.com"
+    "appName": null,
+    "teamIdentifier": null
   },
-  "checks": [
-    {
-      "url": "https://www.kun-agent.com/api/r2/deepseek-gui/channels/stable/latest/latest-mac.yml",
-      "extract": {
-        "type": "regex",
-        "pattern": "(?m)^version:\\s*([0-9]+(?:\\.[0-9A-Za-z]+){1,5})\\s*$",
-        "versionGroup": 1
-      }
+  "installedVersion": null,
+  "source": {
+    "type": "electronUpdater",
+    "url": "https://www.kun-agent.com/api/r2/deepseek-gui/channels/stable/latest/latest-mac.yml",
+    "asset": {
+      "arm64": "-mac-arm64\\.dmg$",
+      "x86_64": "-mac-x64\\.dmg$"
     }
-  ],
-  "updatePageURL": "https://www.kun-agent.com/",
-  "download": {
-    "url": null,
-    "sourceURL": "https://www.kun-agent.com/api/r2/deepseek-gui/channels/stable/latest/latest-mac.yml",
-    "pattern": "url:\\s*(Kun-[^\\r\\n]+\\.(?:dmg|zip))",
-    "urlGroup": 1
-  }
+  },
+  "packageURL": null,
+  "updatePageURL": "https://www.kun-agent.com/"
 }

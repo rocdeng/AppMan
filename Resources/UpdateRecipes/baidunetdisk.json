@@ -1,27 +1,36 @@
 {
+  "schemaVersion": 2,
   "id": "com.baidu.BaiduNetdisk-mac",
   "name": "BaiduNetdisk_mac",
-  "recipePrompt": "这个规则用于检测百度网盘 macOS 客户端。官方版本清单是 https://pan.baidu.com/disk/cmsdata?do=client，里面同时包含 android / windows / ipad / tv 等平台，必须只认 mac 段里的 BaiduNetdisk_mac_<version>_arm64.dmg 文件名来取版本，否则会把安卓 13.x 当成 Mac 版更新。当前 AppMan 跑在 Apple Silicon，只匹配 arm64 包（同目录还有 _x64 和 _universal）。注意 pkg-ant.baidu.com 拒绝 HEAD 请求（返回 HTTP 405），所以「验证规则」会报访问失败，但实际 GET 下载会 302 跳到 antpcdn 并正常返回，属于正常现象。",
+  "revision": 1,
+  "baseRevision": null,
+  "notes": "这个规则用于检测百度网盘 macOS 客户端。官方版本清单是 https://pan.baidu.com/disk/cmsdata?do=client，里面同时包含 android / windows / ipad / tv 等平台，必须只认 mac 段里的 BaiduNetdisk_mac_<version>_arm64.dmg 文件名来取版本，否则会把安卓 13.x 当成 Mac 版更新。当前 AppMan 跑在 Apple Silicon，只匹配 arm64 包（同目录还有 _x64 和 _universal）。注意 pkg-ant.baidu.com 拒绝 HEAD 请求（返回 HTTP 405），所以「验证规则」会报访问失败，但实际 GET 下载会 302 跳到 antpcdn 并正常返回，属于正常现象。 【v2】按架构选择：Apple Silicon 取 _arm64.dmg，Intel 取 _x64.dmg（同目录还有 _universal）。",
   "match": {
     "bundleIdentifier": "com.baidu.BaiduNetdisk-mac",
-    "appName": "BaiduNetdisk_mac",
-    "officialHost": "baidu.com"
+    "appName": null,
+    "teamIdentifier": null
   },
-  "checks": [
-    {
-      "url": "https://pan.baidu.com/disk/cmsdata?do=client",
-      "extract": {
-        "type": "regex",
-        "pattern": "BaiduNetdisk_mac_([0-9]+(?:\\.[0-9]+){1,3})_arm64\\.dmg",
-        "versionGroup": 1
+  "installedVersion": null,
+  "source": {
+    "type": "html",
+    "checks": [
+      {
+        "url": "https://pan.baidu.com/disk/cmsdata?do=client",
+        "pattern": {
+          "arm64": "BaiduNetdisk_mac_([0-9]+(?:\\.[0-9]+){1,3})_arm64\\.dmg",
+          "x86_64": "BaiduNetdisk_mac_([0-9]+(?:\\.[0-9]+){1,3})_x64\\.dmg"
+        }
+      }
+    ],
+    "select": "first",
+    "download": {
+      "url": null,
+      "pattern": {
+        "arm64": "(https://[^\"\\\\]*BaiduNetdisk_mac_[0-9]+(?:\\.[0-9]+){1,3}_arm64\\.dmg)",
+        "x86_64": "(https://[^\"\\\\]*BaiduNetdisk_mac_[0-9]+(?:\\.[0-9]+){1,3}_x64\\.dmg)"
       }
     }
-  ],
-  "updatePageURL": "https://pan.baidu.com/download",
-  "download": {
-    "url": null,
-    "sourceURL": "https://pan.baidu.com/disk/cmsdata?do=client",
-    "pattern": "(https://[^\"\\\\]*BaiduNetdisk_mac_[0-9]+(?:\\.[0-9]+){1,3}_arm64\\.dmg)",
-    "urlGroup": 1
-  }
+  },
+  "packageURL": null,
+  "updatePageURL": "https://pan.baidu.com/download"
 }

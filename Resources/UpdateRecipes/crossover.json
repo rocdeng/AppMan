@@ -1,27 +1,21 @@
 {
+  "schemaVersion": 2,
   "id": "com.codeweavers.CrossOver",
   "name": "CrossOver",
-  "recipePrompt": "这个规则用于检测 CrossOver Mac。官方 Sparkle feed 是 https://www.codeweavers.com/xml/versions/cxmac.xml，优先使用 sparkle:shortVersionString。",
+  "revision": 1,
+  "baseRevision": null,
+  "notes": "这个规则用于检测 CrossOver Mac。官方 Sparkle feed 是 https://www.codeweavers.com/xml/versions/cxmac.xml，优先使用 sparkle:shortVersionString。",
   "match": {
     "bundleIdentifier": "com.codeweavers.CrossOver",
-    "appName": "CrossOver",
-    "officialHost": "codeweavers.com"
+    "appName": null,
+    "teamIdentifier": null
   },
-  "checks": [
-    {
-      "url": "https://www.codeweavers.com/xml/versions/cxmac.xml",
-      "extract": {
-        "type": "regex",
-        "pattern": "sparkle:shortVersionString=\"([0-9]+(?:\\.[0-9A-Za-z]+){1,5})\"",
-        "versionGroup": 1
-      }
-    }
-  ],
-  "updatePageURL": "https://www.codeweavers.com/crossover/download",
-  "download": {
-    "url": null,
-    "sourceURL": "https://www.codeweavers.com/xml/versions/cxmac.xml",
-    "pattern": "url=\"([^\"]*crossover-[0-9]+(?:\\.[0-9A-Za-z]+){1,5}\\.zip)\"",
-    "urlGroup": 1
-  }
+  "installedVersion": null,
+  "source": {
+    "type": "sparkle",
+    "feedURL": "https://www.codeweavers.com/xml/versions/cxmac.xml",
+    "asset": "/crossover-[0-9][^/]*\\.zip$"
+  },
+  "packageURL": null,
+  "updatePageURL": "https://www.codeweavers.com/crossover/download"
 }

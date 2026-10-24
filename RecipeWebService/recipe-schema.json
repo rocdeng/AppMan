@@ -3,71 +3,168 @@
   "type": "object",
   "additionalProperties": false,
   "required": [
+    "schemaVersion",
     "id",
     "name",
-    "recipePrompt",
-    "installedVersionSource",
+    "revision",
+    "baseRevision",
+    "notes",
     "match",
-    "checks",
-    "updatePageURL",
-    "download"
+    "installedVersion",
+    "source",
+    "packageURL",
+    "updatePageURL"
   ],
   "properties": {
+    "schemaVersion": { "type": "integer", "enum": [2] },
     "id": { "type": "string" },
     "name": { "type": "string" },
-    "recipePrompt": { "type": ["string", "null"] },
-    "installedVersionSource": {
-      "type": ["string", "null"],
-      "enum": ["shortVersion", "buildVersion", null]
-    },
+    "revision": { "type": "integer", "minimum": 1 },
+    "baseRevision": { "type": "null" },
+    "notes": { "type": ["string", "null"] },
     "match": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["bundleIdentifier", "appName", "officialHost"],
+      "required": ["bundleIdentifier", "appName", "teamIdentifier"],
       "properties": {
         "bundleIdentifier": { "type": ["string", "null"] },
         "appName": { "type": ["string", "null"] },
-        "officialHost": { "type": ["string", "null"] }
+        "teamIdentifier": { "type": ["string", "null"] }
       }
     },
-    "checks": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["url", "extract"],
-        "properties": {
-          "url": { "type": "string" },
-          "extract": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["type", "pattern", "versionGroup"],
-            "properties": {
-              "type": { "type": "string", "enum": ["regex", "linkRegex"] },
-              "pattern": { "type": "string" },
-              "versionGroup": { "type": "integer", "minimum": 0 }
-            }
-          }
-        }
-      }
+    "installedVersion": {
+      "type": ["string", "null"],
+      "enum": ["shortVersion", "buildVersion", null]
     },
-    "updatePageURL": { "type": ["string", "null"] },
-    "download": {
+    "source": {
       "anyOf": [
-        { "type": "null" },
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["url", "sourceURL", "sourceURLTemplate", "pattern", "urlGroup"],
+          "required": ["type", "repo", "tagPattern", "asset"],
           "properties": {
-            "url": { "type": ["string", "null"] },
-            "sourceURL": { "type": ["string", "null"] },
-            "sourceURLTemplate": { "type": ["string", "null"] },
-            "pattern": { "type": ["string", "null"] },
-            "urlGroup": { "type": ["integer", "null"], "minimum": 0 }
+            "type": { "type": "string", "enum": ["githubRelease"] },
+            "repo": { "type": "string" },
+            "tagPattern": { "$ref": "#/$defs/nullableArchString" },
+            "asset": { "$ref": "#/$defs/nullableArchString" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "feedURL", "asset"],
+          "properties": {
+            "type": { "type": "string", "enum": ["sparkle"] },
+            "feedURL": { "$ref": "#/$defs/archString" },
+            "asset": { "$ref": "#/$defs/nullableArchString" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "url", "asset"],
+          "properties": {
+            "type": { "type": "string", "enum": ["electronUpdater"] },
+            "url": { "$ref": "#/$defs/archString" },
+            "asset": { "$ref": "#/$defs/nullableArchString" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "url", "version", "versionPattern", "download"],
+          "properties": {
+            "type": { "type": "string", "enum": ["json"] },
+            "url": { "$ref": "#/$defs/archString" },
+            "version": { "type": "string" },
+            "versionPattern": { "$ref": "#/$defs/nullableArchString" },
+            "download": { "type": ["string", "null"] }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "token"],
+          "properties": {
+            "type": { "type": "string", "enum": ["homebrewCask"] },
+            "token": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "url", "versionPattern"],
+          "properties": {
+            "type": { "type": "string", "enum": ["redirect"] },
+            "url": { "$ref": "#/$defs/archString" },
+            "versionPattern": { "$ref": "#/$defs/nullableArchString" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "checks", "select", "download"],
+          "properties": {
+            "type": { "type": "string", "enum": ["html"] },
+            "checks": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["url", "pattern"],
+                "properties": {
+                  "url": { "$ref": "#/$defs/archString" },
+                  "pattern": { "$ref": "#/$defs/archString" }
+                }
+              }
+            },
+            "select": { "type": "string", "enum": ["first", "max"] },
+            "download": {
+              "anyOf": [
+                { "type": "null" },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["url", "pattern"],
+                  "properties": {
+                    "url": { "$ref": "#/$defs/nullableArchString" },
+                    "pattern": { "$ref": "#/$defs/archString" }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "reason"],
+          "properties": {
+            "type": { "type": "string", "enum": ["none"] },
+            "reason": { "type": "string", "enum": ["bundled", "selfUpdatesOnly", "noPublicChannel"] }
           }
         }
       ]
+    },
+    "packageURL": { "$ref": "#/$defs/nullableArchString" },
+    "updatePageURL": { "type": ["string", "null"] }
+  },
+  "$defs": {
+    "archObject": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["arm64", "x86_64", "default"],
+      "properties": {
+        "arm64": { "type": ["string", "null"] },
+        "x86_64": { "type": ["string", "null"] },
+        "default": { "type": ["string", "null"] }
+      }
+    },
+    "archString": {
+      "anyOf": [{ "type": "string" }, { "$ref": "#/$defs/archObject" }]
+    },
+    "nullableArchString": {
+      "anyOf": [{ "type": "null" }, { "type": "string" }, { "$ref": "#/$defs/archObject" }]
     }
   }
 }

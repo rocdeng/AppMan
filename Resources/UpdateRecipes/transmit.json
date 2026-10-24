@@ -1,27 +1,30 @@
 {
+  "schemaVersion": 2,
   "id": "com.panic.Transmit",
   "name": "Transmit",
-  "recipePrompt": "这个规则用于检测 Panic Transmit 5。官方 Sparkle 接口必须带 appName=Transmit 5 和 appVersion=5，否则会返回 400；从 enclosure 的 sparkle:shortVersionString 读取版本并获取官方 ZIP。",
+  "revision": 1,
+  "baseRevision": null,
+  "notes": "这个规则用于检测 Panic Transmit 5。官方 Sparkle 接口必须带 appName=Transmit 5 和 appVersion=5，否则会返回 400；从 enclosure 的 sparkle:shortVersionString 读取版本并获取官方 ZIP。 【v2】官方 Sparkle feed 的响应末尾被 Cloudflare 注入了 <script>，不是合法 XML，严格 XML 解析会失败，所以保持 html 正则读取，不使用 sparkle 来源。",
   "match": {
     "bundleIdentifier": "com.panic.Transmit",
-    "appName": "Transmit",
-    "officialHost": "panic.com"
+    "appName": null,
+    "teamIdentifier": null
   },
-  "checks": [
-    {
-      "url": "https://www.panic.com/updates/update.php?appName=Transmit%205&appVersion=5",
-      "extract": {
-        "type": "regex",
-        "pattern": "sparkle:shortVersionString=\"([0-9]+(?:\\.[0-9A-Za-z]+){1,5})\"",
-        "versionGroup": 1
+  "installedVersion": null,
+  "source": {
+    "type": "html",
+    "checks": [
+      {
+        "url": "https://www.panic.com/updates/update.php?appName=Transmit%205&appVersion=5",
+        "pattern": "sparkle:shortVersionString=\"([0-9]+(?:\\.[0-9A-Za-z]+){1,5})\""
       }
+    ],
+    "select": "first",
+    "download": {
+      "url": null,
+      "pattern": "url=\"([^\"]*Transmit(?:%20|\\s)+[0-9]+(?:\\.[0-9A-Za-z]+){1,5}\\.zip)\""
     }
-  ],
-  "updatePageURL": "https://www.panic.com/transmit/",
-  "download": {
-    "url": null,
-    "sourceURL": "https://www.panic.com/updates/update.php?appName=Transmit%205&appVersion=5",
-    "pattern": "url=\"([^\"]*Transmit(?:%20|\\s)+[0-9]+(?:\\.[0-9A-Za-z]+){1,5}\\.zip)\"",
-    "urlGroup": 1
-  }
+  },
+  "packageURL": null,
+  "updatePageURL": "https://www.panic.com/transmit/"
 }

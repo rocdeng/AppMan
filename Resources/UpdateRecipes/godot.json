@@ -1,27 +1,22 @@
 {
+  "schemaVersion": 2,
   "id": "org.godotengine.godot",
   "name": "Godot",
-  "recipePrompt": "这个规则用于检测 Godot 官方稳定版。版本发布在 GitHub godotengine/godot releases，tag_name 形如 4.7-stable。只取数字版本 4.7，不要从下载页图片资源如 4.x.webp 抽取版本。",
+  "revision": 1,
+  "baseRevision": null,
+  "notes": "这个规则用于检测 Godot 官方稳定版。版本发布在 GitHub godotengine/godot releases，tag_name 形如 4.7-stable。只取数字版本 4.7，不要从下载页图片资源如 4.x.webp 抽取版本。 【v2】tag_name 形如 4.7.2-stable，tagPattern 去掉 -stable 后缀；asset 只取非 mono 的 universal zip。",
   "match": {
     "bundleIdentifier": "org.godotengine.godot",
-    "appName": "Godot",
-    "officialHost": "github.com"
+    "appName": null,
+    "teamIdentifier": null
   },
-  "checks": [
-    {
-      "url": "https://api.github.com/repos/godotengine/godot/releases/latest",
-      "extract": {
-        "type": "regex",
-        "pattern": "\"tag_name\"\\s*:\\s*\"v?([0-9]+(?:\\.[0-9A-Za-z]+){1,5})(?:-[^\"]+)?\"",
-        "versionGroup": 1
-      }
-    }
-  ],
-  "updatePageURL": "https://godotengine.org/download/macos/",
-  "download": {
-    "url": null,
-    "sourceURL": "https://api.github.com/repos/godotengine/godot/releases/latest",
-    "pattern": "\"browser_download_url\"\\s*:\\s*\"([^\"]*macos[^\"]*\\.zip)\"",
-    "urlGroup": 1
-  }
+  "installedVersion": null,
+  "source": {
+    "type": "githubRelease",
+    "repo": "godotengine/godot",
+    "tagPattern": "^v?([0-9]+(?:\\.[0-9A-Za-z]+){1,5})(?:-.+)?$",
+    "asset": "/Godot_v[0-9.]+-[A-Za-z0-9]+_macos\\.universal\\.zip$"
+  },
+  "packageURL": null,
+  "updatePageURL": "https://godotengine.org/download/macos/"
 }

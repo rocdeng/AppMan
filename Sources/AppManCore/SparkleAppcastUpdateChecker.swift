@@ -8,7 +8,7 @@ public struct SparkleAppcastUpdateChecker: AppUpdateChecking {
         fetchData: @escaping @Sendable (URL) throws -> Data = { url in
             try SparkleAppcastUpdateChecker.defaultFetchData(url)
         },
-        recipeStore: any UpdateRecipeStoring = FileUpdateRecipeStore()
+        recipeStore: any UpdateRecipeStoring = CachedUpdateRecipeStore()
     ) {
         self.fetchData = fetchData
         self.recipeStore = recipeStore
@@ -29,81 +29,61 @@ public struct SparkleAppcastUpdateChecker: AppUpdateChecking {
         for apps: [AppRecord],
         onProgress: @escaping @Sendable (AppRecord) -> Void
     ) throws -> [AppRecord] {
-        try LimitedConcurrentMap.map(apps, limit: 3, onResult: onProgress) { app in
+        let recipes = try recipeStore.loadReport().recipes
+        let evaluator = RecipeUpdateEvaluator(runner: UpdateRecipeRunner(fetchData: fetchData))
+        return try LimitedConcurrentMap.map(apps, limit: 3, onResult: onProgress) { app in
             guard case let .sparkle(feedURL) = app.installSource else {
                 var updatedApp = app
                 updatedApp.updateStatus = .unsupported(reason: "暂不支持此安装渠道")
                 return updatedApp
             }
 
-            return try checkUpdate(for: app, feedURL: feedURL)
+            return checkUpdate(for: app, feedURL: feedURL, recipes: recipes, evaluator: evaluator)
         }
     }
 
-    private func checkUpdate(for app: AppRecord, feedURL: URL) throws -> AppRecord {
+    private func checkUpdate(
+        for app: AppRecord,
+        feedURL: URL,
+        recipes: [UpdateRecipe],
+        evaluator: RecipeUpdateEvaluator
+    ) -> AppRecord {
+        // 内置规则可以修正 Sparkle feed 的问题（预发布通道、需要查询参数等）；
+        // `none` 规则表示没有更可靠的来源，仍然使用 App 自带的 feed。
+        if let recipe = UpdateRecipeMatcher.bestRecipe(for: app, in: recipes),
+           !recipe.source.isNone,
+           let checkedApp = evaluator.evaluate(recipe, for: app) {
+            return checkedApp
+        }
+
         var updatedApp = app
         updatedApp.updateURL = feedURL
         updatedApp.updateURLIsDirectDownload = false
+        updatedApp.updatePackageSHA256 = nil
 
         do {
-            if let recipe = try recipeStore.load().first(where: { recipe in
-                recipe.match.bundleIdentifier == app.bundleIdentifier
-                    || recipe.match.appName?.localizedCaseInsensitiveCompare(app.name) == .orderedSame
-            }),
-               !recipe.checks.isEmpty,
-               let release = try UpdateRecipeRunner(fetchData: fetchData).latestRelease(using: recipe) {
-                return applying(
-                    latestVersion: release.latestVersion,
-                    packageURL: release.packageURL,
-                    installedVersion: recipe.installedVersion(for: app),
-                    to: app,
-                    fallbackURL: recipe.updatePageURL ?? feedURL
-                )
-            }
-
             let data = try fetchData(feedURL)
             guard let release = SparkleReleaseParser.parseLatestRelease(from: data, baseURL: feedURL) else {
                 updatedApp.updateStatus = .checkFailed(message: "Sparkle appcast 中没有版本信息")
                 return updatedApp
             }
 
-            return applying(
-                latestVersion: release.latestVersion,
-                packageURL: release.packageURL,
-                to: app,
-                fallbackURL: feedURL
-            )
+            if AppVersionComparator.isLatestVersion(release.latestVersion, newerThan: app.shortVersion) {
+                if let packageURL = release.packageURL {
+                    updatedApp.updateURL = packageURL
+                    updatedApp.updateURLIsDirectDownload = true
+                }
+                updatedApp.updateStatus = .updateAvailable(
+                    installedVersion: app.shortVersion,
+                    latestVersion: release.latestVersion
+                )
+            } else {
+                updatedApp.updateStatus = .upToDate
+            }
         } catch {
             updatedApp.updateStatus = .checkFailed(message: error.localizedDescription)
         }
 
-        return updatedApp
-    }
-
-    private func applying(
-        latestVersion: String,
-        packageURL: URL?,
-        installedVersion: String? = nil,
-        to app: AppRecord,
-        fallbackURL: URL
-    ) -> AppRecord {
-        var updatedApp = app
-        updatedApp.updateURL = fallbackURL
-        updatedApp.updateURLIsDirectDownload = false
-
-        let installedVersion = installedVersion ?? app.shortVersion
-        if AppVersionComparator.isLatestVersion(latestVersion, newerThan: installedVersion) {
-            if let packageURL {
-                updatedApp.updateURL = packageURL
-                updatedApp.updateURLIsDirectDownload = true
-            }
-            updatedApp.updateStatus = .updateAvailable(
-                installedVersion: installedVersion,
-                latestVersion: latestVersion
-            )
-        } else {
-            updatedApp.updateStatus = .upToDate
-        }
         return updatedApp
     }
 }

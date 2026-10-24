@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 
 public enum DownloadedAppInstallResult: Equatable, Sendable {
@@ -10,13 +11,30 @@ public protocol DownloadedAppInstalling: Sendable {
     func install(
         packageURL: URL,
         replacing app: AppRecord,
+        expectedSHA256: String?,
         progress: @escaping @Sendable (DownloadedAppInstallProgress) -> Void
     ) throws -> DownloadedAppInstallResult
 }
 
 public extension DownloadedAppInstalling {
     func install(packageURL: URL, replacing app: AppRecord) throws -> DownloadedAppInstallResult {
-        try install(packageURL: packageURL, replacing: app) { _ in }
+        try install(packageURL: packageURL, replacing: app, expectedSHA256: nil) { _ in }
+    }
+
+    func install(
+        packageURL: URL,
+        replacing app: AppRecord,
+        progress: @escaping @Sendable (DownloadedAppInstallProgress) -> Void
+    ) throws -> DownloadedAppInstallResult {
+        try install(packageURL: packageURL, replacing: app, expectedSHA256: nil, progress: progress)
+    }
+
+    func install(
+        packageURL: URL,
+        replacing app: AppRecord,
+        expectedSHA256: String?
+    ) throws -> DownloadedAppInstallResult {
+        try install(packageURL: packageURL, replacing: app, expectedSHA256: expectedSHA256) { _ in }
     }
 }
 
@@ -30,6 +48,8 @@ public enum DownloadedAppInstallProgress: Equatable, Sendable {
 public enum DownloadedAppInstallerError: LocalizedError, Equatable {
     case invalidDiskImage
     case bundleIdentifierMismatch(expected: String, actual: String?)
+    case teamIdentifierMismatch(expected: String, actual: String?)
+    case checksumMismatch(expected: String, actual: String)
     case unableToQuitApplication(String)
     case unableToReopenApplication(String)
     case unableToReplaceApplication(String)
@@ -40,6 +60,10 @@ public enum DownloadedAppInstallerError: LocalizedError, Equatable {
             return "无法挂载磁盘镜像"
         case let .bundleIdentifierMismatch(expected, actual):
             return "安装包中的 App 标识不匹配：应为 \(expected)，实际为 \(actual ?? "未知")"
+        case let .teamIdentifierMismatch(expected, actual):
+            return "安装包签名团队不匹配：应为 \(expected)，实际为 \(actual ?? "未签名")"
+        case let .checksumMismatch(expected, actual):
+            return "安装包 SHA-256 校验失败：应为 \(expected)，实际为 \(actual)"
         case let .unableToQuitApplication(name):
             return "\(name) 未能在规定时间内完全退出，已取消替换"
         case let .unableToReopenApplication(name):
@@ -138,18 +162,21 @@ public struct DownloadedAppInstaller: DownloadedAppInstalling, @unchecked Sendab
     private let moveToTrash: @Sendable (URL) throws -> URL?
     private let lifecycleManager: any InstalledApplicationLifecycleManaging
     private let quitTimeout: TimeInterval
+    private let signatureReader: any CodeSignatureReading
 
     public init(
         fileManager: FileManager = .default,
         commandRunner: any CommandRunning = ProcessCommandRunner(),
         lifecycleManager: any InstalledApplicationLifecycleManaging = InstalledApplicationLifecycleManager(),
         quitTimeout: TimeInterval = 10,
+        signatureReader: any CodeSignatureReading = SecurityCodeSignatureReader(),
         moveToTrash: (@Sendable (URL) throws -> URL?)? = nil
     ) {
         self.fileManager = fileManager
         self.commandRunner = commandRunner
         self.lifecycleManager = lifecycleManager
         self.quitTimeout = quitTimeout
+        self.signatureReader = signatureReader
         self.moveToTrash = moveToTrash ?? { url in
             var resultingURL: NSURL?
             try FileManager.default.trashItem(at: url, resultingItemURL: &resultingURL)
@@ -160,8 +187,12 @@ public struct DownloadedAppInstaller: DownloadedAppInstalling, @unchecked Sendab
     public func install(
         packageURL: URL,
         replacing app: AppRecord,
+        expectedSHA256: String?,
         progress: @escaping @Sendable (DownloadedAppInstallProgress) -> Void
     ) throws -> DownloadedAppInstallResult {
+        if let expectedSHA256 {
+            try Self.verifySHA256(of: packageURL, expected: expectedSHA256)
+        }
         switch packageURL.pathExtension.lowercased() {
         case "zip":
             return try installFromArchive(packageURL, replacing: app, progress: progress)
@@ -219,6 +250,7 @@ public struct DownloadedAppInstaller: DownloadedAppInstalling, @unchecked Sendab
         replacing app: AppRecord,
         progress: @escaping @Sendable (DownloadedAppInstallProgress) -> Void
     ) throws -> DownloadedAppInstallResult {
+        let expectedTeamIdentifier = signatureReader.teamIdentifier(at: app.path)
         let actualBundleIdentifier = bundleIdentifier(at: sourceURL)
         if let expectedBundleIdentifier = app.bundleIdentifier,
            actualBundleIdentifier != expectedBundleIdentifier {
@@ -227,6 +259,7 @@ public struct DownloadedAppInstaller: DownloadedAppInstalling, @unchecked Sendab
                 actual: actualBundleIdentifier
             )
         }
+        try verifyTeamIdentifier(of: sourceURL, expected: expectedTeamIdentifier)
 
         let destinationURL = app.path
         let parentURL = destinationURL.deletingLastPathComponent()
@@ -249,6 +282,7 @@ public struct DownloadedAppInstaller: DownloadedAppInstalling, @unchecked Sendab
                     actual: bundleIdentifier(at: stagingURL)
                 )
             }
+            try verifyTeamIdentifier(of: stagingURL, expected: expectedTeamIdentifier)
 
             let wasRunning = lifecycleManager.isRunning(app)
             if wasRunning {
@@ -331,6 +365,33 @@ public struct DownloadedAppInstaller: DownloadedAppInstalling, @unchecked Sendab
             return nil
         }
         return dictionary["CFBundleIdentifier"] as? String
+    }
+
+    private func verifyTeamIdentifier(of appURL: URL, expected: String?) throws {
+        guard let expected else { return }
+        let actual = signatureReader.teamIdentifier(at: appURL)
+        guard actual == expected else {
+            throw DownloadedAppInstallerError.teamIdentifierMismatch(expected: expected, actual: actual)
+        }
+    }
+
+    private static func verifySHA256(of fileURL: URL, expected: String) throws {
+        let expected = expected.trimmingCharacters(in: .whitespacesAndNewlines)
+        let actual = try sha256Hex(of: fileURL)
+        guard actual.caseInsensitiveCompare(expected) == .orderedSame else {
+            throw DownloadedAppInstallerError.checksumMismatch(expected: expected, actual: actual)
+        }
+    }
+
+    private static func sha256Hex(of fileURL: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+
+        var hasher = SHA256()
+        while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     private static func mountURLs(fromPropertyList output: String) throws -> [URL] {

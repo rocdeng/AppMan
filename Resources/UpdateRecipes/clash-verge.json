@@ -1,27 +1,25 @@
 {
+  "schemaVersion": 2,
   "id": "io.github.clash-verge-rev.clash-verge-rev",
   "name": "Clash Verge",
-  "recipePrompt": "这个规则用于检测 Clash Verge Rev。官方版本发布在 GitHub clash-verge-rev/clash-verge-rev releases，GitHub API 的 tag_name 形如 v2.5.1，去掉 v 即为版本。",
+  "revision": 1,
+  "baseRevision": null,
+  "notes": "这个规则用于检测 Clash Verge Rev。官方版本发布在 GitHub clash-verge-rev/clash-verge-rev releases，GitHub API 的 tag_name 形如 v2.5.1，去掉 v 即为版本。 【v2】按架构选择安装包：Apple Silicon 取 aarch64.dmg，Intel 取 x64.dmg。",
   "match": {
     "bundleIdentifier": "io.github.clash-verge-rev.clash-verge-rev",
-    "appName": "Clash Verge",
-    "officialHost": "github.com"
+    "appName": null,
+    "teamIdentifier": null
   },
-  "checks": [
-    {
-      "url": "https://api.github.com/repos/clash-verge-rev/clash-verge-rev/releases/latest",
-      "extract": {
-        "type": "regex",
-        "pattern": "\"tag_name\"\\s*:\\s*\"v?([0-9]+(?:\\.[0-9A-Za-z]+){1,5})\"",
-        "versionGroup": 1
-      }
+  "installedVersion": null,
+  "source": {
+    "type": "githubRelease",
+    "repo": "clash-verge-rev/clash-verge-rev",
+    "tagPattern": null,
+    "asset": {
+      "arm64": "_aarch64\\.dmg$",
+      "x86_64": "_x64\\.dmg$"
     }
-  ],
-  "updatePageURL": "https://github.com/clash-verge-rev/clash-verge-rev/releases",
-  "download": {
-    "url": null,
-    "sourceURL": "https://api.github.com/repos/clash-verge-rev/clash-verge-rev/releases/latest",
-    "pattern": "\"browser_download_url\"\\s*:\\s*\"([^\"]*(?:aarch64|arm64|macos|darwin)[^\"]*\\.(?:dmg|zip))\"",
-    "urlGroup": 1
-  }
+  },
+  "packageURL": null,
+  "updatePageURL": "https://github.com/clash-verge-rev/clash-verge-rev/releases"
 }

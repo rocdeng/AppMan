@@ -2,17 +2,52 @@ import XCTest
 @testable import AppManCore
 
 final class UpdateRecipeCoverageTests: XCTestCase {
+    func testBundledRecipesLoadWithoutFailures() throws {
+        let report = try FileUpdateRecipeStore(
+            builtInDirectoryURLs: [Self.bundledRecipeDirectory],
+            userDirectoryURL: temporaryRecipeDirectory()
+        ).loadReport()
+
+        XCTAssertEqual(report.failures.map { "\($0.fileURL.lastPathComponent): \($0.message)" }, [])
+        XCTAssertFalse(report.recipes.isEmpty)
+    }
+
+    func testEveryBundledRecipeUsesSchemaVersion2() throws {
+        let recipeURLs = try FileManager.default.contentsOfDirectory(
+            at: Self.bundledRecipeDirectory,
+            includingPropertiesForKeys: nil
+        )
+        .filter { $0.pathExtension == "json" }
+        XCTAssertFalse(recipeURLs.isEmpty)
+
+        let notV2 = try recipeURLs.compactMap { url -> String? in
+            let data = try Data(contentsOf: url)
+            let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            return object?["schemaVersion"] as? Int == 2 ? nil : url.lastPathComponent
+        }
+
+        XCTAssertEqual(notV2.sorted(), [])
+    }
+
+    func testBundledRecipesHaveUniqueIDs() throws {
+        let recipes = try FileUpdateRecipeStore(
+            builtInDirectoryURLs: [Self.bundledRecipeDirectory],
+            userDirectoryURL: temporaryRecipeDirectory()
+        ).load()
+
+        let duplicateIDs = Dictionary(grouping: recipes, by: \.id).filter { $1.count > 1 }.keys.sorted()
+
+        XCTAssertEqual(duplicateIDs, [])
+    }
+
     func testBundledRecipesCoverScannedSelfInstalledApps() throws {
         let recipes = try FileUpdateRecipeStore(
-            builtInDirectoryURLs: [
-                URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
-                    .appendingPathComponent("Resources/UpdateRecipes", isDirectory: true),
-            ],
+            builtInDirectoryURLs: [Self.bundledRecipeDirectory],
             userDirectoryURL: temporaryRecipeDirectory()
         ).load()
 
         let missingBundleIdentifiers = scannedSelfInstalledApps.compactMap { app in
-            UpdateRecipeMatcher.bestRecipe(for: app, in: recipes) == nil
+            UpdateRecipeMatcher.bestRecipe(for: app, in: recipes, signatureReader: NoSignatureReader()) == nil
                 ? app.bundleIdentifier
                 : nil
         }
@@ -20,35 +55,13 @@ final class UpdateRecipeCoverageTests: XCTestCase {
         XCTAssertEqual(missingBundleIdentifiers, [])
     }
 
-    func testBundledRecipesDeclareDownloadRules() throws {
-        let recipeDirectory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
-            .appendingPathComponent("Resources/UpdateRecipes", isDirectory: true)
-        let recipeURLs = try FileManager.default.contentsOfDirectory(
-            at: recipeDirectory,
-            includingPropertiesForKeys: nil
-        )
-        .filter { $0.pathExtension == "json" }
-
-        let missingDownloadKeys = try recipeURLs.compactMap { url -> String? in
-            let data = try Data(contentsOf: url)
-            guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                return url.lastPathComponent
-            }
-            return object.keys.contains("download") ? nil : url.lastPathComponent
-        }
-
-        XCTAssertEqual(missingDownloadKeys.sorted(), [])
-    }
-
-    func testKnownPublicRecipesDeclareVersionChecks() throws {
-        let recipeDirectory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
-            .appendingPathComponent("Resources/UpdateRecipes", isDirectory: true)
+    func testKnownPublicRecipesDeclareVersionSources() throws {
         let recipes = try FileUpdateRecipeStore(
-            builtInDirectoryURLs: [recipeDirectory],
+            builtInDirectoryURLs: [Self.bundledRecipeDirectory],
             userDirectoryURL: temporaryRecipeDirectory()
         ).load()
         let recipesByID = Dictionary(uniqueKeysWithValues: recipes.map { ($0.id, $0) })
-        let expectedCheckedRecipeIDs = [
+        let expectedPublicRecipeIDs = [
             "com.openai.codex",
             "com.google.android.studio",
             "com.google.Chrome",
@@ -85,11 +98,14 @@ final class UpdateRecipeCoverageTests: XCTestCase {
             "com.netease.uuremote",
         ]
 
-        let missingChecks = expectedCheckedRecipeIDs.filter { id in
-            recipesByID[id]?.checks.isEmpty != false
+        let missingSources = expectedPublicRecipeIDs.filter { id in
+            guard let recipe = recipesByID[id] else {
+                return true
+            }
+            return recipe.source.isNone
         }
 
-        XCTAssertEqual(missingChecks, [])
+        XCTAssertEqual(missingSources, [])
     }
 
     private var scannedSelfInstalledApps: [AppRecord] {
@@ -193,4 +209,13 @@ final class UpdateRecipeCoverageTests: XCTestCase {
         FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
     }
+
+    private static var bundledRecipeDirectory: URL {
+        URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+            .appendingPathComponent("Resources/UpdateRecipes", isDirectory: true)
+    }
+}
+
+private struct NoSignatureReader: CodeSignatureReading {
+    func teamIdentifier(at appURL: URL) -> String? { nil }
 }

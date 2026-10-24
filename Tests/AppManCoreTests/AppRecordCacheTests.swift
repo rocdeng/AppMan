@@ -99,6 +99,36 @@ final class AppRecordCacheTests: XCTestCase {
         XCTAssertEqual(apps, [])
     }
 
+    func testLoadSkipsUndecodableRecordsInsteadOfDroppingEntireCache() throws {
+        let cacheURL = temporaryCacheURL()
+        try FileManager.default.createDirectory(
+            at: cacheURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let good = AppRecord(
+            id: "com.example.good",
+            name: "Good",
+            bundleIdentifier: "com.example.good",
+            shortVersion: "1.0",
+            buildVersion: "1",
+            path: URL(fileURLWithPath: "/Applications/Good.app"),
+            sizeBytes: 1,
+            updateStatus: .updateAvailable(installedVersion: "1.0", latestVersion: "2.0")
+        )
+        let goodJSON = String(data: try JSONEncoder().encode(good), encoding: .utf8)!
+        let json = """
+        {
+          "schemaVersion" : 2,
+          "apps" : [ {}, \(goodJSON) ]
+        }
+        """
+        try json.write(to: cacheURL, atomically: true, encoding: .utf8)
+
+        let loaded = try AppRecordCache(cacheURL: cacheURL).load()
+
+        XCTAssertEqual(loaded, [good])
+    }
+
     private func temporaryCacheURL() -> URL {
         FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)

@@ -1,27 +1,23 @@
 {
+  "schemaVersion": 2,
   "id": "com.anthropic.claudefordesktop",
   "name": "Claude",
-  "recipePrompt": "这个规则用于检测 Claude Desktop。App 内 app.asar 里的更新逻辑是 autoUpdater.setFeedURL(`${updateApiBase}/api/desktop/darwin/universal/squirrel/update?device_id=...`)，updateApiBase 默认 https://api.anthropic.com；device_id 必须存在但可以留空。接口返回 currentRelease 即生产版本（形如 1.46388.4，与 App 的 CFBundleShortVersionString 同一体系），以及 releases[0].updateTo.url 的 Squirrel zip 直链。不要用 support.claude.com 安装说明页，也不要用 downloads.claude.ai/releases/darwin/universal/RELEASES.json——后者是另一条编号线（2.x），会误报更新。",
+  "revision": 1,
+  "baseRevision": null,
+  "notes": "这个规则用于检测 Claude Desktop。App 内 app.asar 里的更新逻辑是 autoUpdater.setFeedURL(`${updateApiBase}/api/desktop/darwin/universal/squirrel/update?device_id=...`)，updateApiBase 默认 https://api.anthropic.com；device_id 必须存在但可以留空。接口返回 currentRelease 即生产版本（形如 1.46388.4，与 App 的 CFBundleShortVersionString 同一体系），以及 releases[0].updateTo.url 的 Squirrel zip 直链。不要用 support.claude.com 安装说明页，也不要用 downloads.claude.ai/releases/darwin/universal/RELEASES.json——后者是另一条编号线（2.x），会误报更新。",
   "match": {
     "bundleIdentifier": "com.anthropic.claudefordesktop",
-    "appName": "Claude",
-    "officialHost": "claude.com"
+    "appName": null,
+    "teamIdentifier": null
   },
-  "checks": [
-    {
-      "url": "https://api.anthropic.com/api/desktop/darwin/universal/squirrel/update?device_id=",
-      "extract": {
-        "type": "regex",
-        "pattern": "\"currentRelease\"\\s*:\\s*\"([0-9]+(?:\\.[0-9]+){1,3})\"",
-        "versionGroup": 1
-      }
-    }
-  ],
-  "updatePageURL": "https://claude.com/download",
-  "download": {
-    "url": null,
-    "sourceURL": "https://api.anthropic.com/api/desktop/darwin/universal/squirrel/update?device_id=",
-    "pattern": "\"url\"\\s*:\\s*\"(https://downloads\\.claude\\.ai/releases/darwin/universal/[^\"]*\\.zip)\"",
-    "urlGroup": 1
-  }
+  "installedVersion": null,
+  "source": {
+    "type": "json",
+    "url": "https://api.anthropic.com/api/desktop/darwin/universal/squirrel/update?device_id=",
+    "version": "currentRelease",
+    "versionPattern": null,
+    "download": "releases[0].updateTo.url"
+  },
+  "packageURL": null,
+  "updatePageURL": "https://claude.com/download"
 }

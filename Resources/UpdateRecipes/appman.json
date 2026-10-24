@@ -1,13 +1,20 @@
 {
+  "schemaVersion": 2,
   "id": "com.dengpeng.AppMan",
   "name": "AppMan",
-  "recipePrompt": "这是本机开发中的 AppMan。仓库是 https://github.com/rocdeng/AppMan，但目前 releases 和 tags 都是空的（GitHub API 返回 404 / 空数组），没有可比较的公开版本。等发布首个 release 后，把 checks 改成 api.github.com/repos/rocdeng/AppMan/releases/latest 的 tag_name，download 用 release 里的 dmg。现在只固定 Bundle ID 身份，不自动搜索第三方同名应用。",
+  "revision": 1,
+  "baseRevision": null,
+  "notes": "这是本机开发中的 AppMan。仓库是 https://github.com/rocdeng/AppMan，但目前 releases 和 tags 都是空的（GitHub API 返回 404 / 空数组），没有可比较的公开版本。等发布首个 release 后，把 checks 改成 api.github.com/repos/rocdeng/AppMan/releases/latest 的 tag_name，download 用 release 里的 dmg。现在只固定 Bundle ID 身份，不自动搜索第三方同名应用。",
   "match": {
     "bundleIdentifier": "com.dengpeng.AppMan",
-    "appName": "AppMan",
-    "officialHost": "github.com"
+    "appName": null,
+    "teamIdentifier": null
   },
-  "checks": [],
-  "updatePageURL": "https://github.com/rocdeng/AppMan/releases",
-  "download": null
+  "installedVersion": null,
+  "source": {
+    "type": "none",
+    "reason": "noPublicChannel"
+  },
+  "packageURL": null,
+  "updatePageURL": "https://github.com/rocdeng/AppMan/releases"
 }

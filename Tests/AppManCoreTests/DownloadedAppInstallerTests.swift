@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 @testable import AppManCore
 
@@ -209,6 +210,307 @@ final class DownloadedAppInstallerTests: XCTestCase {
         XCTAssertEqual(try version(at: destinationURL), "1.0")
     }
 
+    func testRejectsAppWithDifferentTeamIdentifierBeforeQuittingOrReplacing() throws {
+        let fixture = try makeZipFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+
+        let events = EventRecorder()
+        let installer = fixture.makeInstaller(
+            signatureReader: StubCodeSignatureReader(
+                installedAppURL: fixture.destinationURL,
+                installedTeamIdentifier: "TEAM000001",
+                otherTeamIdentifier: "TEAM000002"
+            ),
+            lifecycleManager: StubInstalledApplicationLifecycleManager(
+                isRunningHandler: { _ in
+                    events.append("isRunning")
+                    return true
+                },
+                requestQuitHandler: { _ in events.append("quit") },
+                waitHandler: { _, _ in events.append("wait") },
+                reopenHandler: { _ in events.append("reopen") }
+            ),
+            events: events
+        )
+
+        XCTAssertThrowsError(
+            try installer.install(packageURL: fixture.archiveURL, replacing: makeAppRecord(path: fixture.destinationURL))
+        ) { error in
+            XCTAssertEqual(
+                error as? DownloadedAppInstallerError,
+                .teamIdentifierMismatch(expected: "TEAM000001", actual: "TEAM000002")
+            )
+        }
+        XCTAssertEqual(events.values, [])
+        XCTAssertEqual(try version(at: fixture.destinationURL), "1.0")
+    }
+
+    func testRejectsUnsignedAppWhenInstalledAppHasTeamIdentifier() throws {
+        let fixture = try makeZipFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+
+        let events = EventRecorder()
+        let installer = fixture.makeInstaller(
+            signatureReader: StubCodeSignatureReader(
+                installedAppURL: fixture.destinationURL,
+                installedTeamIdentifier: "TEAM000001",
+                otherTeamIdentifier: nil
+            ),
+            lifecycleManager: StubInstalledApplicationLifecycleManager(
+                isRunningHandler: { _ in
+                    events.append("isRunning")
+                    return true
+                }
+            ),
+            events: events
+        )
+
+        XCTAssertThrowsError(
+            try installer.install(packageURL: fixture.archiveURL, replacing: makeAppRecord(path: fixture.destinationURL))
+        ) { error in
+            XCTAssertEqual(
+                error as? DownloadedAppInstallerError,
+                .teamIdentifierMismatch(expected: "TEAM000001", actual: nil)
+            )
+            XCTAssertTrue(error.localizedDescription.contains("未签名"))
+        }
+        XCTAssertEqual(events.values, [])
+        XCTAssertEqual(try version(at: fixture.destinationURL), "1.0")
+    }
+
+    func testInstallsAppWithMatchingTeamIdentifier() throws {
+        let fixture = try makeZipFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+
+        let installer = fixture.makeInstaller(
+            signatureReader: StubCodeSignatureReader(
+                installedAppURL: fixture.destinationURL,
+                installedTeamIdentifier: "TEAM000001",
+                otherTeamIdentifier: "TEAM000001"
+            ),
+            lifecycleManager: StubInstalledApplicationLifecycleManager(isRunningHandler: { _ in false }),
+            events: EventRecorder()
+        )
+
+        let result = try installer.install(
+            packageURL: fixture.archiveURL,
+            replacing: makeAppRecord(path: fixture.destinationURL)
+        )
+
+        XCTAssertEqual(result, .installed(fixture.destinationURL))
+        XCTAssertEqual(try version(at: fixture.destinationURL), "2.0")
+    }
+
+    func testDoesNotBlockWhenInstalledAppHasNoTeamIdentifier() throws {
+        let fixture = try makeZipFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+
+        let installer = fixture.makeInstaller(
+            signatureReader: StubCodeSignatureReader(
+                installedAppURL: fixture.destinationURL,
+                installedTeamIdentifier: nil,
+                otherTeamIdentifier: "TEAM000002"
+            ),
+            lifecycleManager: StubInstalledApplicationLifecycleManager(isRunningHandler: { _ in false }),
+            events: EventRecorder()
+        )
+
+        let result = try installer.install(
+            packageURL: fixture.archiveURL,
+            replacing: makeAppRecord(path: fixture.destinationURL)
+        )
+
+        XCTAssertEqual(result, .installed(fixture.destinationURL))
+        XCTAssertEqual(try version(at: fixture.destinationURL), "2.0")
+    }
+
+    func testChecksumMismatchThrowsBeforeExtractingArchive() throws {
+        let fixture = try makeZipFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+
+        let events = EventRecorder()
+        let installer = fixture.makeInstaller(
+            signatureReader: StubCodeSignatureReader(
+                installedAppURL: fixture.destinationURL,
+                installedTeamIdentifier: nil,
+                otherTeamIdentifier: nil
+            ),
+            lifecycleManager: StubInstalledApplicationLifecycleManager(
+                isRunningHandler: { _ in
+                    events.append("isRunning")
+                    return true
+                }
+            ),
+            events: events
+        )
+        let wrongHash = String(repeating: "0", count: 64)
+
+        XCTAssertThrowsError(
+            try installer.install(
+                packageURL: fixture.archiveURL,
+                replacing: makeAppRecord(path: fixture.destinationURL),
+                expectedSHA256: wrongHash
+            )
+        ) { error in
+            XCTAssertEqual(
+                error as? DownloadedAppInstallerError,
+                .checksumMismatch(expected: wrongHash, actual: self.sha256Hex(of: fixture.archiveData))
+            )
+        }
+        XCTAssertEqual(events.values, [])
+        XCTAssertEqual(try version(at: fixture.destinationURL), "1.0")
+    }
+
+    func testChecksumMismatchThrowsBeforeMountingDiskImage() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let diskImageURL = root.appendingPathComponent("Test.dmg")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data("disk image".utf8).write(to: diskImageURL)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let events = EventRecorder()
+        let installer = DownloadedAppInstaller(
+            commandRunner: StubDownloadedAppCommandRunner { executable, _ in
+                events.append(executable)
+                return ""
+            }
+        )
+        let wrongHash = String(repeating: "f", count: 64)
+
+        XCTAssertThrowsError(
+            try installer.install(
+                packageURL: diskImageURL,
+                replacing: makeAppRecord(path: root.appendingPathComponent("Test.app")),
+                expectedSHA256: wrongHash
+            )
+        ) { error in
+            XCTAssertEqual(
+                error as? DownloadedAppInstallerError,
+                .checksumMismatch(expected: wrongHash, actual: self.sha256Hex(of: Data("disk image".utf8)))
+            )
+        }
+        XCTAssertEqual(events.values, [])
+    }
+
+    func testMatchingChecksumIsComparedCaseInsensitivelyAndInstalls() throws {
+        let fixture = try makeZipFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+
+        let installer = fixture.makeInstaller(
+            signatureReader: StubCodeSignatureReader(
+                installedAppURL: fixture.destinationURL,
+                installedTeamIdentifier: nil,
+                otherTeamIdentifier: nil
+            ),
+            lifecycleManager: StubInstalledApplicationLifecycleManager(isRunningHandler: { _ in false }),
+            events: EventRecorder()
+        )
+
+        let result = try installer.install(
+            packageURL: fixture.archiveURL,
+            replacing: makeAppRecord(path: fixture.destinationURL),
+            expectedSHA256: sha256Hex(of: fixture.archiveData).uppercased()
+        )
+
+        XCTAssertEqual(result, .installed(fixture.destinationURL))
+        XCTAssertEqual(try version(at: fixture.destinationURL), "2.0")
+    }
+
+    func testPackageInstallerChecksumIsVerifiedBeforeRequiringManualInstallation() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let packageURL = root.appendingPathComponent("Test.pkg")
+        let packageData = Data("installer package".utf8)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try packageData.write(to: packageURL)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let installer = DownloadedAppInstaller(
+            commandRunner: StubDownloadedAppCommandRunner { _, _ in
+                XCTFail("pkg 不应调用任何外部命令")
+                return ""
+            }
+        )
+        let app = makeAppRecord(path: root.appendingPathComponent("Test.app"))
+        let wrongHash = String(repeating: "a", count: 64)
+
+        XCTAssertThrowsError(
+            try installer.install(packageURL: packageURL, replacing: app, expectedSHA256: wrongHash)
+        ) { error in
+            XCTAssertEqual(
+                error as? DownloadedAppInstallerError,
+                .checksumMismatch(expected: wrongHash, actual: self.sha256Hex(of: packageData))
+            )
+        }
+        XCTAssertEqual(
+            try installer.install(packageURL: packageURL, replacing: app, expectedSHA256: sha256Hex(of: packageData)),
+            .requiresManualInstallation
+        )
+        XCTAssertEqual(
+            try installer.install(packageURL: packageURL, replacing: app, expectedSHA256: nil),
+            .requiresManualInstallation
+        )
+    }
+
+    private struct ZipFixture {
+        let root: URL
+        let sourceRoot: URL
+        let destinationURL: URL
+        let archiveURL: URL
+        let archiveData: Data
+
+        func makeInstaller(
+            signatureReader: any CodeSignatureReading,
+            lifecycleManager: any InstalledApplicationLifecycleManaging,
+            events: EventRecorder
+        ) -> DownloadedAppInstaller {
+            let sourceRoot = sourceRoot
+            let trashURL = root.appendingPathComponent("Trash", isDirectory: true)
+            return DownloadedAppInstaller(
+                commandRunner: StubDownloadedAppCommandRunner { _, arguments in
+                    try FileManager.default.copyItem(
+                        at: sourceRoot.appendingPathComponent("Test.app"),
+                        to: URL(fileURLWithPath: arguments.last!).appendingPathComponent("Test.app")
+                    )
+                    return ""
+                },
+                lifecycleManager: lifecycleManager,
+                signatureReader: signatureReader,
+                moveToTrash: { url in
+                    events.append("trash")
+                    try FileManager.default.createDirectory(at: trashURL, withIntermediateDirectories: true)
+                    let destination = trashURL.appendingPathComponent(url.lastPathComponent)
+                    try FileManager.default.moveItem(at: url, to: destination)
+                    return destination
+                }
+            )
+        }
+    }
+
+    private func makeZipFixture() throws -> ZipFixture {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let sourceRoot = root.appendingPathComponent("Source", isDirectory: true)
+        let destinationURL = root.appendingPathComponent("Applications/Test.app", isDirectory: true)
+        let archiveURL = root.appendingPathComponent("Test.zip")
+        let archiveData = Data("zip payload".utf8)
+        try makeApp(at: sourceRoot.appendingPathComponent("Test.app"), bundleIdentifier: "com.example.test", version: "2.0")
+        try makeApp(at: destinationURL, bundleIdentifier: "com.example.test", version: "1.0")
+        try archiveData.write(to: archiveURL)
+        return ZipFixture(
+            root: root,
+            sourceRoot: sourceRoot,
+            destinationURL: destinationURL,
+            archiveURL: archiveURL,
+            archiveData: archiveData
+        )
+    }
+
+    private func sha256Hex(of data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
     private func makeAppRecord(path: URL) -> AppRecord {
         AppRecord(
             id: "com.example.test",
@@ -259,6 +561,18 @@ private struct StubDownloadedAppCommandRunner: CommandRunning {
 
     func run(_ executable: String, arguments: [String]) throws -> String {
         try handler(executable, arguments)
+    }
+}
+
+private struct StubCodeSignatureReader: CodeSignatureReading {
+    let installedAppURL: URL
+    let installedTeamIdentifier: String?
+    let otherTeamIdentifier: String?
+
+    func teamIdentifier(at appURL: URL) -> String? {
+        appURL.standardizedFileURL.path == installedAppURL.standardizedFileURL.path
+            ? installedTeamIdentifier
+            : otherTeamIdentifier
     }
 }
 

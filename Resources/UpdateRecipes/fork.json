@@ -1,27 +1,30 @@
 {
+  "schemaVersion": 2,
   "id": "com.DanPristupov.Fork",
   "name": "Fork",
-  "recipePrompt": "这个规则用于检测 Fork。官方 Sparkle feed 是 https://fork.dev/update/feed.xml，enclosure 的下载链接形如 Fork-2.68.1.dmg，比 sparkle:version=\"2.68.0\" 更接近 app 显示版本。",
+  "revision": 1,
+  "baseRevision": null,
+  "notes": "这个规则用于检测 Fork。官方 Sparkle feed 是 https://fork.dev/update/feed.xml，enclosure 的下载链接形如 Fork-2.68.1.dmg，比 sparkle:version=\"2.68.0\" 更接近 app 显示版本。 【v2】feed 里的 sparkle:version 只有主次版本（如 2.70.0），补丁版本只体现在文件名（Fork-2.70.2.dmg），所以仍从文件名取版本，不使用 sparkle 来源。",
   "match": {
     "bundleIdentifier": "com.DanPristupov.Fork",
-    "appName": "Fork",
-    "officialHost": "fork.dev"
+    "appName": null,
+    "teamIdentifier": null
   },
-  "checks": [
-    {
-      "url": "https://fork.dev/update/feed.xml",
-      "extract": {
-        "type": "linkRegex",
-        "pattern": "Fork-([0-9]+(?:\\.[0-9A-Za-z]+){1,5})\\.dmg",
-        "versionGroup": 1
+  "installedVersion": null,
+  "source": {
+    "type": "html",
+    "checks": [
+      {
+        "url": "https://fork.dev/update/feed.xml",
+        "pattern": "Fork-([0-9]+(?:\\.[0-9A-Za-z]+){1,5})\\.dmg"
       }
+    ],
+    "select": "max",
+    "download": {
+      "url": null,
+      "pattern": "url=\"([^\"]*Fork-[0-9]+(?:\\.[0-9A-Za-z]+){1,5}\\.dmg)\""
     }
-  ],
-  "updatePageURL": "https://git-fork.com/",
-  "download": {
-    "url": null,
-    "sourceURL": "https://fork.dev/update/feed.xml",
-    "pattern": "url=\"([^\"]*Fork-[0-9]+(?:\\.[0-9A-Za-z]+){1,5}\\.dmg)\"",
-    "urlGroup": 1
-  }
+  },
+  "packageURL": null,
+  "updatePageURL": "https://git-fork.com/"
 }

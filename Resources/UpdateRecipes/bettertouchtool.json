@@ -1,27 +1,36 @@
 {
+  "schemaVersion": 2,
   "id": "com.hegenberg.BetterTouchTool",
   "name": "BetterTouchTool",
-  "recipePrompt": "这个规则用于检测 BetterTouchTool 的最新版本。官网 folivora.ai 的 /downloads 页面是 React 壳，静态 HTML 中没有版本号。请使用 https://folivora.ai/releases/，该目录列出官方 zip 包，文件名形如 btt6.613-2026070301.zip，其中 6.613 是用户可见版本号，2026070301 是构建/发布日期标识。",
+  "revision": 1,
+  "baseRevision": null,
+  "notes": "这个规则用于检测 BetterTouchTool 的最新版本。官网 folivora.ai 的 /downloads 页面是 React 壳，静态 HTML 中没有版本号。请使用 https://folivora.ai/releases/，该目录列出官方 zip 包，文件名形如 btt6.613-2026070301.zip，其中 6.613 是用户可见版本号，2026070301 是构建/发布日期标识。 【v2】按架构选择：Apple Silicon 取 -arm64.zip，Intel 取 -intel.zip。",
   "match": {
     "bundleIdentifier": "com.hegenberg.BetterTouchTool",
-    "appName": "BetterTouchTool",
-    "officialHost": "folivora.ai"
+    "appName": null,
+    "teamIdentifier": null
   },
-  "checks": [
-    {
-      "url": "https://folivora.ai/releases/",
-      "extract": {
-        "type": "linkRegex",
-        "pattern": "btt([0-9]+(?:\\.[0-9]+)+)-[0-9]+(?:-(?:arm64|intel))?\\.zip",
-        "versionGroup": 1
+  "installedVersion": null,
+  "source": {
+    "type": "html",
+    "checks": [
+      {
+        "url": "https://folivora.ai/releases/",
+        "pattern": {
+          "arm64": "btt([0-9]+(?:\\.[0-9]+)+)-[0-9]+-arm64\\.zip",
+          "x86_64": "btt([0-9]+(?:\\.[0-9]+)+)-[0-9]+-intel\\.zip"
+        }
+      }
+    ],
+    "select": "max",
+    "download": {
+      "url": null,
+      "pattern": {
+        "arm64": "href=\"([^\"]*btt[0-9]+(?:\\.[0-9]+)+-[0-9]+-arm64\\.zip)\"",
+        "x86_64": "href=\"([^\"]*btt[0-9]+(?:\\.[0-9]+)+-[0-9]+-intel\\.zip)\""
       }
     }
-  ],
-  "updatePageURL": "https://folivora.ai/releases/",
-  "download": {
-    "url": null,
-    "sourceURL": "https://folivora.ai/releases/",
-    "pattern": "href=\"([^\"]*btt[0-9]+(?:\\.[0-9]+)+-[0-9]+(?:-(?:arm64|intel))?\\.zip)\"",
-    "urlGroup": 1
-  }
+  },
+  "packageURL": null,
+  "updatePageURL": "https://folivora.ai/releases/"
 }

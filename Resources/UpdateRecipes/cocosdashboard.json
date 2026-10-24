@@ -1,13 +1,20 @@
 {
+  "schemaVersion": 2,
   "id": "com.cocos.dashboard",
   "name": "CocosDashboard",
-  "recipePrompt": "这个规则用于识别 CocosDashboard。它自身版本写在 Contents/Resources/dashboard.json 的 version（2.2.1）。App 内可见的官方接口只有 creator-api.cocos.com/api/cocoshub/get_download_url（需要 short_url 参数）、api/service/get_dashboard_portal_setting（只返回门户地址）和 extension-manager.cocos.com/common/dashboard/msg，都不暴露 Dashboard 自身版本；www.cocos.com/creator-download 是前端渲染页，HTML 里没有 dmg 链接。Cocos 文档页还混合 Cocos Creator 3.8 / 引擎版本，抽取会把 Creator 版本误报成 Dashboard 更新。因此当前不抽取版本。",
+  "revision": 1,
+  "baseRevision": null,
+  "notes": "这个规则用于识别 CocosDashboard。它自身版本写在 Contents/Resources/dashboard.json 的 version（2.2.1）。App 内可见的官方接口只有 creator-api.cocos.com/api/cocoshub/get_download_url（需要 short_url 参数）、api/service/get_dashboard_portal_setting（只返回门户地址）和 extension-manager.cocos.com/common/dashboard/msg，都不暴露 Dashboard 自身版本；www.cocos.com/creator-download 是前端渲染页，HTML 里没有 dmg 链接。Cocos 文档页还混合 Cocos Creator 3.8 / 引擎版本，抽取会把 Creator 版本误报成 Dashboard 更新。因此当前不抽取版本。",
   "match": {
     "bundleIdentifier": "com.cocos.dashboard",
-    "appName": "CocosDashboard",
-    "officialHost": "cocos.com"
+    "appName": null,
+    "teamIdentifier": null
   },
-  "checks": [],
-  "updatePageURL": "https://www.cocos.com/creator-download",
-  "download": null
+  "installedVersion": null,
+  "source": {
+    "type": "none",
+    "reason": "noPublicChannel"
+  },
+  "packageURL": null,
+  "updatePageURL": "https://www.cocos.com/creator-download"
 }

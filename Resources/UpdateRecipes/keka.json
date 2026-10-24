@@ -1,27 +1,21 @@
 {
+  "schemaVersion": 2,
   "id": "com.aone.keka",
   "name": "Keka",
-  "recipePrompt": "这个规则用于检测 Keka 官网版本。https://www.keka.io/en/ 的下载按钮文本形如 Download v1.6.7。只取主下载按钮附近的版本，不要取 Legacy 旧版本。",
+  "revision": 1,
+  "baseRevision": null,
+  "notes": "这个规则用于检测 Keka 官网版本。https://www.keka.io/en/ 的下载按钮文本形如 Download v1.6.7。只取主下载按钮附近的版本，不要取 Legacy 旧版本。 【v2】改用 Keka 的 Sparkle feed（原先版本取自官网页面、安装包取自该 feed）。",
   "match": {
     "bundleIdentifier": "com.aone.keka",
-    "appName": "Keka",
-    "officialHost": "keka.io"
+    "appName": null,
+    "teamIdentifier": null
   },
-  "checks": [
-    {
-      "url": "https://www.keka.io/en/",
-      "extract": {
-        "type": "regex",
-        "pattern": "Download\\s+v([0-9]+(?:\\.[0-9A-Za-z]+){1,5})",
-        "versionGroup": 1
-      }
-    }
-  ],
-  "updatePageURL": "https://www.keka.io/en/",
-  "download": {
-    "url": null,
-    "sourceURL": "https://u.keka.io",
-    "pattern": "url=\"([^\"]*Keka-[0-9]+(?:\\.[0-9A-Za-z]+){1,5}\\.zip)\"",
-    "urlGroup": 1
-  }
+  "installedVersion": null,
+  "source": {
+    "type": "sparkle",
+    "feedURL": "https://u.keka.io",
+    "asset": "/Keka-[0-9][^/]*\\.zip$"
+  },
+  "packageURL": null,
+  "updatePageURL": "https://www.keka.io/en/"
 }

@@ -1,28 +1,33 @@
 {
+  "schemaVersion": 2,
   "id": "download.mkvtoolnix.MKVToolNix",
   "name": "MKVToolNix",
-  "recipePrompt": "这个规则用于检测 MKVToolNix。只解析官方 /macos/releases/ 目录中的版本子目录，避免误取 h5ai 自身版本；安装包从最新版本目录链接中选择，Apple Silicon 优先 arm64 DMG。",
+  "revision": 1,
+  "baseRevision": null,
+  "notes": "这个规则用于检测 MKVToolNix。只解析官方 /macos/releases/ 目录中的版本子目录，避免误取 h5ai 自身版本；安装包从最新版本目录链接中选择，Apple Silicon 优先 arm64 DMG。 【v2】安装包按架构选择：Apple Silicon 取 -arm64.dmg，Intel 取 -x86_64.dmg。",
   "match": {
     "bundleIdentifier": "download.mkvtoolnix.MKVToolNix",
-    "appName": "MKVToolNix",
-    "officialHost": "mkvtoolnix.download"
+    "appName": null,
+    "teamIdentifier": null
   },
-  "checks": [
-    {
-      "url": "https://mkvtoolnix.download/macos/releases/",
-      "extract": {
-        "type": "regex",
-        "pattern": "href=\\\"(?:\\./|/macos/releases/)([0-9]+(?:\\.[0-9]+){1,2})/\\\"",
-        "versionGroup": 1
+  "installedVersion": null,
+  "source": {
+    "type": "html",
+    "checks": [
+      {
+        "url": "https://mkvtoolnix.download/macos/releases/",
+        "pattern": "href=\"(?:\\./|/macos/releases/)([0-9]+(?:\\.[0-9]+){1,2})/\""
+      }
+    ],
+    "select": "max",
+    "download": {
+      "url": "https://mkvtoolnix.download/macos/releases/{version}/",
+      "pattern": {
+        "arm64": "href=\"(?:\\./|/macos/releases/[0-9.]+/)(MKVToolNix-[^\"]+-arm64\\.dmg)\"",
+        "x86_64": "href=\"(?:\\./|/macos/releases/[0-9.]+/)(MKVToolNix-[^\"]+-x86_64\\.dmg)\""
       }
     }
-  ],
-  "updatePageURL": "https://mkvtoolnix.download/macos/releases/",
-  "download": {
-    "url": null,
-    "sourceURL": null,
-    "sourceURLTemplate": "https://mkvtoolnix.download/macos/releases/{version}/",
-    "pattern": "href=\\\"(?:\\./|/macos/releases/[0-9.]+/)(MKVToolNix-[^\\\"]+\\.dmg)\\\"",
-    "urlGroup": 1
-  }
+  },
+  "packageURL": null,
+  "updatePageURL": "https://mkvtoolnix.download/macos/releases/"
 }

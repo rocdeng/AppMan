@@ -154,7 +154,7 @@
     function showResult(data) {
       status.textContent = data.generated ? 'Recipe 已生成、校验并保存。' : '已找到现有 Recipe。';
       document.querySelector('#result-name').textContent = data.summary.name;
-      document.querySelector('#result-meta').textContent = [data.summary.bundleId, data.summary.officialHost].filter(Boolean).join(' · ') || data.summary.id;
+      document.querySelector('#result-meta').textContent = [data.summary.bundleId, data.summary.websiteHost].filter(Boolean).join(' · ') || data.summary.id;
       document.querySelector('#result-badge').textContent = data.generated ? '新生成' : (data.summary.source === 'generated' ? '用户 Recipe' : '内置 Recipe');
       document.querySelector('#result-json').textContent = JSON.stringify(data.recipe, null, 2);
       document.querySelector('#download').href = data.downloadURL;

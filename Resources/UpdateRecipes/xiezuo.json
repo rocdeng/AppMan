@@ -1,13 +1,20 @@
 {
+  "schemaVersion": 2,
   "id": "com.kingsoft.xiezuo",
   "name": "xiezuo",
-  "recipePrompt": "这个规则用于识别金山协作（WPS 365 协作客户端，Electron + Squirrel 打包，隐私协议指向 privacy.wps.cn/policies/*/xiezuo365）。app.asar 里没有任何 checkUpdate/升级接口地址，升级配置是登录后由服务端下发；官方下载页 https://365.wps.cn/download 与 co.wps.cn 都是前端渲染，HTML 里既没有版本号也没有 dmg 链接。另外它与 WPS Office 共用 wps.cn 资源，通用抽取会把 WPS Office 的 12.x 误报成协作 5.x 的更新，所以当前不抽取版本。",
+  "revision": 1,
+  "baseRevision": null,
+  "notes": "这个规则用于识别金山协作（WPS 365 协作客户端，Electron + Squirrel 打包，隐私协议指向 privacy.wps.cn/policies/*/xiezuo365）。app.asar 里没有任何 checkUpdate/升级接口地址，升级配置是登录后由服务端下发；官方下载页 https://365.wps.cn/download 与 co.wps.cn 都是前端渲染，HTML 里既没有版本号也没有 dmg 链接。另外它与 WPS Office 共用 wps.cn 资源，通用抽取会把 WPS Office 的 12.x 误报成协作 5.x 的更新，所以当前不抽取版本。",
   "match": {
     "bundleIdentifier": "com.kingsoft.xiezuo",
-    "appName": "xiezuo",
-    "officialHost": "wps.cn"
+    "appName": null,
+    "teamIdentifier": null
   },
-  "checks": [],
-  "updatePageURL": "https://365.wps.cn/download",
-  "download": null
+  "installedVersion": null,
+  "source": {
+    "type": "none",
+    "reason": "selfUpdatesOnly"
+  },
+  "packageURL": null,
+  "updatePageURL": "https://365.wps.cn/download"
 }

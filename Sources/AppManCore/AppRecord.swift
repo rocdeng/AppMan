@@ -12,6 +12,8 @@ public struct AppRecord: Identifiable, Equatable, Sendable, Codable {
     public var updateStatus: AppUpdateStatus
     public var updateURL: URL?
     public var updateURLIsDirectDownload: Bool
+    /// 来源（如 Homebrew Cask）声明的安装包 SHA-256；安装前必须校验。
+    public var updatePackageSHA256: String?
 
     public init(
         id: String,
@@ -24,7 +26,8 @@ public struct AppRecord: Identifiable, Equatable, Sendable, Codable {
         installSource: InstallSource = .manual(reason: "尚未识别到安装渠道"),
         updateStatus: AppUpdateStatus = .notChecked,
         updateURL: URL? = nil,
-        updateURLIsDirectDownload: Bool = false
+        updateURLIsDirectDownload: Bool = false,
+        updatePackageSHA256: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -37,6 +40,7 @@ public struct AppRecord: Identifiable, Equatable, Sendable, Codable {
         self.updateStatus = updateStatus
         self.updateURL = updateURL
         self.updateURLIsDirectDownload = updateURLIsDirectDownload
+        self.updatePackageSHA256 = updatePackageSHA256
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -51,6 +55,7 @@ public struct AppRecord: Identifiable, Equatable, Sendable, Codable {
         case updateStatus
         case updateURL
         case updateURLIsDirectDownload
+        case updatePackageSHA256
     }
 
     public init(from decoder: Decoder) throws {
@@ -66,6 +71,7 @@ public struct AppRecord: Identifiable, Equatable, Sendable, Codable {
         updateStatus = try container.decode(AppUpdateStatus.self, forKey: .updateStatus)
         updateURL = try container.decodeIfPresent(URL.self, forKey: .updateURL)
         updateURLIsDirectDownload = try container.decodeIfPresent(Bool.self, forKey: .updateURLIsDirectDownload) ?? false
+        updatePackageSHA256 = try container.decodeIfPresent(String.self, forKey: .updatePackageSHA256)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -81,6 +87,7 @@ public struct AppRecord: Identifiable, Equatable, Sendable, Codable {
         try container.encode(updateStatus, forKey: .updateStatus)
         try container.encodeIfPresent(updateURL, forKey: .updateURL)
         try container.encode(updateURLIsDirectDownload, forKey: .updateURLIsDirectDownload)
+        try container.encodeIfPresent(updatePackageSHA256, forKey: .updatePackageSHA256)
     }
 }
 

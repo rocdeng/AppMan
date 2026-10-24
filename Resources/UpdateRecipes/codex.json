@@ -1,27 +1,27 @@
 {
+  "schemaVersion": 2,
   "id": "com.openai.codex",
   "name": "Codex",
-  "recipePrompt": "这个规则用于检测 Codex/ChatGPT 桌面应用。应用包内明确包含官方生产 Sparkle feed https://persistent.oaistatic.com/codex-app-prod/appcast.xml；取最新 item 的 sparkle:shortVersionString，并优先选择 arm64 完整 ZIP，不选择 delta。",
+  "revision": 1,
+  "baseRevision": null,
+  "notes": "这个规则用于检测 Codex/ChatGPT 桌面应用。应用包内明确包含官方生产 Sparkle feed https://persistent.oaistatic.com/codex-app-prod/appcast.xml；取最新 item 的 sparkle:shortVersionString，并优先选择 arm64 完整 ZIP，不选择 delta。 【v2】按架构选择 appcast：Apple Silicon 用 appcast.xml，Intel 用 appcast-x64.xml。",
   "match": {
     "bundleIdentifier": "com.openai.codex",
     "appName": null,
-    "officialHost": "openai.com"
+    "teamIdentifier": null
   },
-  "checks": [
-    {
-      "url": "https://persistent.oaistatic.com/codex-app-prod/appcast.xml",
-      "extract": {
-        "type": "regex",
-        "pattern": "<sparkle:shortVersionString>([0-9]+(?:\\.[0-9A-Za-z]+){1,5})</sparkle:shortVersionString>",
-        "versionGroup": 1
-      }
+  "installedVersion": null,
+  "source": {
+    "type": "sparkle",
+    "feedURL": {
+      "arm64": "https://persistent.oaistatic.com/codex-app-prod/appcast.xml",
+      "x86_64": "https://persistent.oaistatic.com/codex-app-prod/appcast-x64.xml"
+    },
+    "asset": {
+      "arm64": "(?:ChatGPT|Codex)-darwin-arm64-[^/]+\\.zip$",
+      "x86_64": "(?:ChatGPT|Codex)-darwin-x64-[^/]+\\.zip$"
     }
-  ],
-  "updatePageURL": "https://developers.openai.com/codex/app",
-  "download": {
-    "url": null,
-    "sourceURL": "https://persistent.oaistatic.com/codex-app-prod/appcast.xml",
-    "pattern": "<enclosure url=\\\"(https://persistent\\.oaistatic\\.com/codex-app-prod/(?:ChatGPT|Codex)-darwin-arm64-[^\\\"]+\\.zip)\\\"",
-    "urlGroup": 1
-  }
+  },
+  "packageURL": null,
+  "updatePageURL": "https://developers.openai.com/codex/app"
 }

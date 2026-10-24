@@ -1,27 +1,25 @@
 {
+  "schemaVersion": 2,
   "id": "com.kangfenmao.CherryStudio",
   "name": "Cherry Studio",
-  "recipePrompt": "这个规则用于检测 Cherry Studio。官方版本发布在 GitHub CherryHQ/cherry-studio releases，GitHub API 的 tag_name 形如 v1.9.11，去掉 v 即为版本。官网搜索有时会返回 cherry-ai.com，但版本检测以 GitHub release 为准。",
+  "revision": 1,
+  "baseRevision": null,
+  "notes": "这个规则用于检测 Cherry Studio。官方版本发布在 GitHub CherryHQ/cherry-studio releases，GitHub API 的 tag_name 形如 v1.9.11，去掉 v 即为版本。官网搜索有时会返回 cherry-ai.com，但版本检测以 GitHub release 为准。 【v2】按架构选择安装包：Apple Silicon 取 mac-arm64.dmg，Intel 取 mac-x64.dmg。",
   "match": {
     "bundleIdentifier": "com.kangfenmao.CherryStudio",
-    "appName": "Cherry Studio",
-    "officialHost": "github.com"
+    "appName": null,
+    "teamIdentifier": null
   },
-  "checks": [
-    {
-      "url": "https://api.github.com/repos/CherryHQ/cherry-studio/releases/latest",
-      "extract": {
-        "type": "regex",
-        "pattern": "\"tag_name\"\\s*:\\s*\"v?([0-9]+(?:\\.[0-9A-Za-z]+){1,5})\"",
-        "versionGroup": 1
-      }
+  "installedVersion": null,
+  "source": {
+    "type": "githubRelease",
+    "repo": "CherryHQ/cherry-studio",
+    "tagPattern": null,
+    "asset": {
+      "arm64": "-mac-arm64\\.dmg$",
+      "x86_64": "-mac-x64\\.dmg$"
     }
-  ],
-  "updatePageURL": "https://github.com/CherryHQ/cherry-studio/releases",
-  "download": {
-    "url": null,
-    "sourceURL": "https://api.github.com/repos/CherryHQ/cherry-studio/releases/latest",
-    "pattern": "\"browser_download_url\"\\s*:\\s*\"([^\"]*arm64\\.dmg)\"",
-    "urlGroup": 1
-  }
+  },
+  "packageURL": null,
+  "updatePageURL": "https://github.com/CherryHQ/cherry-studio/releases"
 }

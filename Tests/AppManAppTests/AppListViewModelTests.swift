@@ -27,13 +27,236 @@ final class AppListViewModelTests: XCTestCase {
         )
     }
 
+    func testScanMergeKeepsCachedUpdateInfoForSamePath() {
+        let updateURL = URL(string: "https://example.com/Alpha.dmg")!
+        let cached = makeRecord(
+            path: "/Applications/Alpha.app",
+            updateStatus: .updateAvailable(installedVersion: "1.0", latestVersion: "2.0"),
+            updateURL: updateURL,
+            updateURLIsDirectDownload: true,
+            updatePackageSHA256: "abc123"
+        )
+        let scanned = makeRecord(path: "/Applications/Alpha.app", updateStatus: .notChecked)
+
+        let merged = AppListViewModel.mergingCachedUpdateInfo([scanned], with: [cached])
+
+        XCTAssertEqual(merged.count, 1)
+        XCTAssertEqual(
+            merged[0].updateStatus,
+            .updateAvailable(installedVersion: "1.0", latestVersion: "2.0")
+        )
+        XCTAssertEqual(merged[0].updateURL, updateURL)
+        XCTAssertTrue(merged[0].updateURLIsDirectDownload)
+        XCTAssertEqual(merged[0].updatePackageSHA256, "abc123")
+    }
+
+    func testScanMergeLeavesNewAppsNotChecked() {
+        let cached = makeRecord(path: "/Applications/Alpha.app")
+        let scanned = makeRecord(path: "/Applications/Beta.app")
+
+        let merged = AppListViewModel.mergingCachedUpdateInfo([scanned], with: [cached])
+
+        XCTAssertEqual(merged.count, 1)
+        XCTAssertEqual(merged[0].path, URL(fileURLWithPath: "/Applications/Beta.app"))
+        XCTAssertEqual(merged[0].updateStatus, .notChecked)
+    }
+
+    func testScanMergeDropsRecordsThatNoLongerExist() {
+        let cached = makeRecord(
+            path: "/Applications/Alpha.app",
+            updateStatus: .updateAvailable(installedVersion: "1.0", latestVersion: "2.0")
+        )
+
+        let merged = AppListViewModel.mergingCachedUpdateInfo([], with: [cached])
+
+        XCTAssertTrue(merged.isEmpty)
+    }
+
     @MainActor
-    func testCheckAllUpdatesShowsCompletedProgress() async {
-        let apps = [
-            makeManualApp(id: "one"),
-            makeManualApp(id: "two"),
-            makeManualApp(id: "three"),
-        ]
+    func testQueuedUpdatesRunSeriallyAndReportPosition() async throws {
+        let (viewModel, gate, cleanup) = try makeQueueViewModel()
+        defer { cleanup() }
+        let appA = makeQueuedApp("QueueA")
+        let appB = makeQueuedApp("QueueB")
+
+        let taskA = Task { await viewModel.update(appA) { _ in } }
+        await gate.waitForStart("QueueA")
+        XCTAssertEqual(viewModel.updateQueueSummary, UpdateQueueSummary(position: 1, total: 1))
+        XCTAssertEqual(viewModel.updatingAppName, "QueueA")
+
+        let taskB = Task { await viewModel.update(appB) { _ in } }
+        await waitUntil { viewModel.updateQueueSummary?.total == 2 }
+        XCTAssertEqual(viewModel.updateQueueSummary, UpdateQueueSummary(position: 1, total: 2))
+        XCTAssertEqual(viewModel.updatingAppName, "QueueA")
+        XCTAssertEqual(viewModel.updatingAppPath, appA.path)
+        XCTAssertEqual(viewModel.queuedApps.map(\.name), ["QueueB"])
+
+        await gate.finish("QueueA")
+        await gate.waitForStart("QueueB")
+        XCTAssertEqual(viewModel.updateQueueSummary, UpdateQueueSummary(position: 2, total: 2))
+        XCTAssertEqual(viewModel.updatingAppName, "QueueB")
+        XCTAssertEqual(viewModel.updatingAppPath, appB.path)
+        XCTAssertTrue(viewModel.queuedApps.isEmpty)
+
+        await gate.finish("QueueB")
+        await taskA.value
+        await taskB.value
+
+        XCTAssertNil(viewModel.updateQueueSummary)
+        XCTAssertNil(viewModel.updatingAppName)
+        let startedOrder = await gate.startedOrder()
+        XCTAssertEqual(startedOrder, ["QueueA", "QueueB"])
+        XCTAssertNil(viewModel.errorMessage)
+    }
+
+    @MainActor
+    func testDuplicateQueuedUpdateIsIgnored() async throws {
+        let (viewModel, gate, cleanup) = try makeQueueViewModel()
+        defer { cleanup() }
+        let app = makeQueuedApp("QueueA")
+
+        let task = Task { await viewModel.update(app) { _ in } }
+        await gate.waitForStart("QueueA")
+        await viewModel.update(app) { _ in }
+        await gate.finish("QueueA")
+        await task.value
+
+        let startedOrder = await gate.startedOrder()
+        XCTAssertEqual(startedOrder, ["QueueA"])
+    }
+
+    @MainActor
+    func testFailedUpdateContinuesQueueAndSummarizes() async throws {
+        let (viewModel, gate, cleanup) = try makeQueueViewModel()
+        defer { cleanup() }
+        let appFail = makeQueuedApp("QueueFail")
+        let appB = makeQueuedApp("QueueB")
+
+        let taskFail = Task { await viewModel.update(appFail) { _ in } }
+        await gate.waitForStart("QueueFail")
+        let taskB = Task { await viewModel.update(appB) { _ in } }
+        await waitUntil { viewModel.updateQueueSummary?.total == 2 }
+
+        await gate.finish("QueueFail")
+        await gate.waitForStart("QueueB")
+        XCTAssertEqual(viewModel.updateQueueSummary, UpdateQueueSummary(position: 2, total: 2))
+
+        await gate.finish("QueueB")
+        await taskFail.value
+        await taskB.value
+
+        let startedOrder = await gate.startedOrder()
+        XCTAssertEqual(startedOrder, ["QueueFail", "QueueB"])
+        XCTAssertTrue(viewModel.errorMessage?.contains("QueueFail") == true)
+        XCTAssertNil(viewModel.downloadFailurePrompt)
+    }
+
+    @MainActor
+    func testCancelUpdateClearsQueuedTasks() async throws {
+        let (viewModel, gate, cleanup) = try makeQueueViewModel()
+        defer { cleanup() }
+        let appA = makeQueuedApp("QueueA")
+        let appB = makeQueuedApp("QueueB")
+
+        let taskA = Task { await viewModel.update(appA) { _ in } }
+        await gate.waitForStart("QueueA")
+        let taskB = Task { await viewModel.update(appB) { _ in } }
+        await waitUntil { viewModel.updateQueueSummary?.total == 2 }
+
+        viewModel.cancelUpdate()
+        await gate.finish("QueueA")
+        await taskA.value
+        await taskB.value
+
+        let startedOrder = await gate.startedOrder()
+        XCTAssertEqual(startedOrder, ["QueueA"])
+        XCTAssertNil(viewModel.updateQueueSummary)
+    }
+
+    @MainActor
+    func testUpdateAllEnqueuesAllAvailableUpdates() async throws {
+        let (viewModel, gate, cleanup) = try makeQueueViewModel()
+        defer { cleanup() }
+        let appA = makeQueuedApp("QueueA")
+        let appB = makeQueuedApp("QueueB")
+        viewModel.replaceAppsForTesting([appA, appB])
+
+        let task = Task { await viewModel.updateAll { _ in } }
+        await gate.waitForStart("QueueA")
+        XCTAssertEqual(viewModel.updateQueueSummary, UpdateQueueSummary(position: 1, total: 2))
+
+        await gate.finish("QueueA")
+        await gate.waitForStart("QueueB")
+        XCTAssertEqual(viewModel.updateQueueSummary, UpdateQueueSummary(position: 2, total: 2))
+
+        await gate.finish("QueueB")
+        await task.value
+
+        let startedOrder = await gate.startedOrder()
+        XCTAssertEqual(startedOrder, ["QueueA", "QueueB"])
+        XCTAssertNil(viewModel.updateQueueSummary)
+    }
+
+    private func makeQueuedApp(_ name: String) -> AppRecord {
+        makeRecord(
+            path: "/Applications/\(name).app",
+            updateStatus: .updateAvailable(installedVersion: "1.0", latestVersion: "2.0"),
+            updateURL: URL(string: "https://example.com/\(name).zip")!,
+            updateURLIsDirectDownload: true
+        )
+    }
+
+    @MainActor
+    private func makeQueueViewModel() throws -> (AppListViewModel, DownloadGate, () -> Void) {
+        let temporaryDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let gate = DownloadGate()
+        let viewModel = AppListViewModel(
+            downloadedAppInstaller: StubDownloadedAppInstaller(result: .requiresManualInstallation),
+            fileManager: .default,
+            downloadsDirectory: temporaryDirectory,
+            downloadData: { url, _ in
+                let name = url.deletingPathExtension().lastPathComponent
+                await gate.markStarted(name)
+                await gate.waitForFinish(name)
+                if name == "QueueFail" {
+                    throw URLError(.timedOut)
+                }
+                return Data("package".utf8)
+            },
+            openDownloadedPackage: { _ in }
+        )
+        return (viewModel, gate, {
+            try? FileManager.default.removeItem(at: temporaryDirectory)
+        })
+    }
+
+    private func makeRecord(
+        path: String,
+        updateStatus: AppUpdateStatus = .notChecked,
+        updateURL: URL? = nil,
+        updateURLIsDirectDownload: Bool = false,
+        updatePackageSHA256: String? = nil
+    ) -> AppRecord {
+        AppRecord(
+            id: path,
+            name: URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent,
+            bundleIdentifier: nil,
+            shortVersion: "1.0",
+            buildVersion: "1",
+            path: URL(fileURLWithPath: path),
+            sizeBytes: 0,
+            updateStatus: updateStatus,
+            updateURL: updateURL,
+            updateURLIsDirectDownload: updateURLIsDirectDownload,
+            updatePackageSHA256: updatePackageSHA256
+        )
+    }
+
+    @MainActor
+    func testCheckAllUpdatesShowsCompletedProgress() async throws {
+        let (apps, cleanup) = try makeExistingManualApps(ids: ["one", "two", "three"])
+        defer { cleanup() }
         let checker = StepwiseUpdateChecker()
         let viewModel = AppListViewModel(
             updateChecker: checker,
@@ -66,12 +289,9 @@ final class AppListViewModelTests: XCTestCase {
     }
 
     @MainActor
-    func testCheckAllUpdatesUsesInjectedCheckerInOneBatch() async {
-        let apps = [
-            makeManualApp(id: "one"),
-            makeManualApp(id: "two"),
-            makeManualApp(id: "three"),
-        ]
+    func testCheckAllUpdatesUsesInjectedCheckerInOneBatch() async throws {
+        let (apps, cleanup) = try makeExistingManualApps(ids: ["one", "two", "three"])
+        defer { cleanup() }
         let checker = BatchRecordingUpdateChecker()
         let viewModel = AppListViewModel(
             updateChecker: checker,
@@ -83,6 +303,45 @@ final class AppListViewModelTests: XCTestCase {
 
         XCTAssertEqual(checker.batchSizes, [3])
         XCTAssertEqual(viewModel.apps.map(\.updateStatus), [.upToDate, .upToDate, .upToDate])
+    }
+
+    @MainActor
+    func testLaunchMaintenanceReportsCorruptAndArchivesStaleUserRecipes() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let builtIn = root.appendingPathComponent("builtin", isDirectory: true)
+        let user = root.appendingPathComponent("user", isDirectory: true)
+        try FileManager.default.createDirectory(at: builtIn, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: user, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        func recipeJSON(revision: Int, baseRevision: String) -> String {
+            """
+            {"schemaVersion":2,"id":"com.example.A","name":"A","revision":\(revision),"baseRevision":\(baseRevision),
+             "notes":null,"match":{"bundleIdentifier":"com.example.A","appName":null,"teamIdentifier":null},
+             "installedVersion":null,"source":{"type":"none","reason":"noPublicChannel"},
+             "packageURL":null,"updatePageURL":null}
+            """
+        }
+        try recipeJSON(revision: 3, baseRevision: "null").write(to: builtIn.appendingPathComponent("a.json"), atomically: true, encoding: .utf8)
+        try recipeJSON(revision: 1, baseRevision: "2").write(to: user.appendingPathComponent("a.json"), atomically: true, encoding: .utf8)
+        try "{ not json".write(to: user.appendingPathComponent("broken.json"), atomically: true, encoding: .utf8)
+
+        let store = FileUpdateRecipeStore(builtInDirectoryURLs: [builtIn], userDirectoryURL: user)
+        let legacy = LegacySelfUpdateSourceMigrator(legacyFileURL: root.appendingPathComponent("none.json"))
+        let viewModel = AppListViewModel(
+            appCache: AppRecordCache(cacheURL: temporaryCacheURL(), fileManager: .default),
+            recipeStore: store,
+            recipeMaintenance: RecipeMaintenance(legacyMigrator: legacy)
+        )
+
+        XCTAssertNil(viewModel.recipeLoadNotice, "视图出现之前不能发布提示，否则 alert 不会弹出")
+        viewModel.presentPendingRecipeLoadNotice()
+        let notice = try XCTUnwrap(viewModel.recipeLoadNotice)
+        XCTAssertTrue(notice.contains("broken.json"))
+        XCTAssertTrue(notice.contains("com.example.A"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: user.appendingPathComponent("a.json.stale").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: user.appendingPathComponent("a.json").path))
+        XCTAssertEqual(try store.loadReport().staleOverrides, [])
     }
 
     @MainActor
@@ -976,23 +1235,45 @@ private actor AsyncSignal {
     }
 }
 
+private final class InstallRequestRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var checksums: [String?] = []
+
+    func record(_ checksum: String?) {
+        lock.lock()
+        checksums.append(checksum)
+        lock.unlock()
+    }
+
+    var recordedChecksums: [String?] {
+        lock.lock()
+        defer { lock.unlock() }
+        return checksums
+    }
+}
+
 private struct StubDownloadedAppInstaller: DownloadedAppInstalling {
     let result: DownloadedAppInstallResult
     let beforeReturning: @Sendable (URL, AppRecord) throws -> Void
+    let recorder: InstallRequestRecorder
 
     init(
         result: DownloadedAppInstallResult,
+        recorder: InstallRequestRecorder = InstallRequestRecorder(),
         beforeReturning: @escaping @Sendable (URL, AppRecord) throws -> Void = { _, _ in }
     ) {
         self.result = result
+        self.recorder = recorder
         self.beforeReturning = beforeReturning
     }
 
     func install(
         packageURL: URL,
         replacing app: AppRecord,
+        expectedSHA256: String?,
         progress: @escaping @Sendable (DownloadedAppInstallProgress) -> Void
     ) throws -> DownloadedAppInstallResult {
+        recorder.record(expectedSHA256)
         try beforeReturning(packageURL, app)
         return result
     }
@@ -1034,6 +1315,19 @@ private func makeManualApp(
     )
 }
 
+/// `checkUpdates` 会丢弃磁盘上不存在的 App，所以需要真实存在的目录。
+private func makeExistingManualApps(ids: [String]) throws -> (apps: [AppRecord], cleanup: () -> Void) {
+    var directories: [URL] = []
+    var apps: [AppRecord] = []
+    for id in ids {
+        let appURL = temporaryAppBundleURL(name: id)
+        try FileManager.default.createDirectory(at: appURL, withIntermediateDirectories: true)
+        directories.append(appURL.deletingLastPathComponent())
+        apps.append(makeManualApp(id: id, path: appURL))
+    }
+    return (apps, { directories.forEach { try? FileManager.default.removeItem(at: $0) } })
+}
+
 private func temporaryAppBundleURL(name: String) -> URL {
     FileManager.default.temporaryDirectory
         .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -1044,6 +1338,49 @@ private func temporaryCacheURL() -> URL {
     FileManager.default.temporaryDirectory
         .appendingPathComponent(UUID().uuidString)
         .appendingPathExtension("json")
+}
+
+private actor DownloadGate {
+    private var started: [String] = []
+    private var finished: Set<String> = []
+    private var startWaiters: [(String, CheckedContinuation<Void, Never>)] = []
+    private var finishWaiters: [String: CheckedContinuation<Void, Never>] = [:]
+
+    func markStarted(_ name: String) {
+        started.append(name)
+        let matching = startWaiters.filter { $0.0 == name }
+        startWaiters.removeAll { $0.0 == name }
+        for (_, continuation) in matching {
+            continuation.resume()
+        }
+    }
+
+    func waitForStart(_ name: String) async {
+        guard !started.contains(name) else {
+            return
+        }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            startWaiters.append((name, continuation))
+        }
+    }
+
+    func waitForFinish(_ name: String) async {
+        guard !finished.contains(name) else {
+            return
+        }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            finishWaiters[name] = continuation
+        }
+    }
+
+    func finish(_ name: String) {
+        finished.insert(name)
+        finishWaiters.removeValue(forKey: name)?.resume()
+    }
+
+    func startedOrder() -> [String] {
+        started
+    }
 }
 
 @MainActor

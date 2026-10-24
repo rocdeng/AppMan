@@ -54,7 +54,9 @@ struct AppListView: View {
 
     @MainActor
     init() {
-        _viewModel = StateObject(wrappedValue: AppListViewModel())
+        _viewModel = StateObject(wrappedValue: AppListViewModel(
+            recipeMaintenance: RecipeMaintenance()
+        ))
     }
 
     @MainActor
@@ -180,7 +182,13 @@ struct AppListView: View {
         }
         .overlay {
             if viewModel.isScanning || viewModel.isCheckingUpdates || viewModel.isUpdatingApp || viewModel.isUninstalling {
-                ProgressOverlay(text: progressText) {
+                ProgressOverlay(
+                    text: progressText,
+                    appName: viewModel.updatingAppName,
+                    appPath: viewModel.updatingAppPath,
+                    queueSummary: viewModel.updateQueueSummary,
+                    queuedApps: viewModel.queuedApps
+                ) {
                     viewModel.cancelUpdate()
                 }
             }
@@ -223,6 +231,23 @@ struct AppListView: View {
             if let prompt = viewModel.downloadFailurePrompt {
                 Text("\(prompt.message)\n\n是否访问 \(prompt.appName) 官网手工下载？")
             }
+        }
+        .alert(
+            "更新规则",
+            isPresented: Binding(
+                get: { viewModel.recipeLoadNotice != nil },
+                set: { isPresented in
+                    if !isPresented {
+                        viewModel.dismissRecipeLoadNotice()
+                    }
+                }
+            )
+        ) {
+            Button("好") {
+                viewModel.dismissRecipeLoadNotice()
+            }
+        } message: {
+            Text(viewModel.recipeLoadNotice ?? "")
         }
         .alert(
             "Recipe 校验",
@@ -317,6 +342,8 @@ struct AppListView: View {
             }
 
             didScanOnAppear = true
+            viewModel.presentPendingRecipeLoadNotice()
+            AppDiagnostics.log("onAppear: hasCached=\(viewModel.hasCachedApps) apps=\(viewModel.apps.count)")
 
             if viewModel.hasCachedApps {
                 if viewModel.automaticallyChecksUpdatesOnLaunch {
@@ -348,6 +375,108 @@ struct AppListView: View {
             if let settingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
                 NSWorkspace.shared.open(settingsURL)
             }
+        }
+    }
+
+    @MainActor
+    private func showUpdateFlight(for app: AppRecord) {
+        guard let window = NSApp.keyWindow ?? NSApp.mainWindow,
+              let contentView = window.contentView else {
+            return
+        }
+
+        let contentScreenFrame = window.convertToScreen(contentView.frame)
+        let icon = NSWorkspace.shared.icon(forFile: app.path.path)
+        let iconSize: CGFloat = 72
+        let mouse = NSEvent.mouseLocation
+        let start = NSPoint(
+            x: mouse.x - contentScreenFrame.origin.x,
+            y: mouse.y - contentScreenFrame.origin.y
+        )
+        let end = NSPoint(
+            x: contentScreenFrame.width / 2,
+            y: contentScreenFrame.height / 2
+        )
+
+        let overlay = UpdateFlightWindow(
+            contentRect: NSRect(origin: .zero, size: contentScreenFrame.size),
+            styleMask: .borderless,
+            backing: .buffered,
+            defer: false
+        )
+        overlay.setFrame(contentScreenFrame, display: false)
+        overlay.isOpaque = false
+        overlay.backgroundColor = .clear
+        overlay.hasShadow = false
+        overlay.ignoresMouseEvents = true
+        overlay.level = .floating
+        overlay.collectionBehavior = [.canJoinAllSpaces, .transient]
+
+        let container = NSView(frame: NSRect(origin: .zero, size: contentScreenFrame.size))
+        container.wantsLayer = true
+        overlay.contentView = container
+
+        let imageView = NSImageView(frame: NSRect(
+            x: start.x - iconSize / 2,
+            y: start.y - iconSize / 2,
+            width: iconSize,
+            height: iconSize
+        ))
+        imageView.image = icon
+        imageView.imageScaling = .scaleProportionallyUpOrDown
+        imageView.wantsLayer = true
+        imageView.layer?.shadowColor = NSColor.black.cgColor
+        imageView.layer?.shadowOpacity = 0.25
+        imageView.layer?.shadowRadius = 8
+        imageView.layer?.shadowOffset = .zero
+        container.addSubview(imageView)
+        overlay.orderFrontRegardless()
+
+        guard let layer = imageView.layer else {
+            overlay.orderOut(nil)
+            return
+        }
+
+        let path = CGMutablePath()
+        path.move(to: start)
+        path.addQuadCurve(
+            to: end,
+            control: CGPoint(
+                x: (start.x + end.x) / 2,
+                y: (start.y + end.y) / 2 + 80
+            )
+        )
+
+        let duration: CFTimeInterval = 0.55
+        let timing = CAMediaTimingFunction(name: .easeInEaseOut)
+
+        let flight = CAKeyframeAnimation(keyPath: "position")
+        flight.path = path
+        flight.duration = duration
+        flight.timingFunction = timing
+
+        let scale = CABasicAnimation(keyPath: "transform.scale")
+        scale.fromValue = 1
+        scale.toValue = 0.5
+        scale.duration = duration
+        scale.timingFunction = timing
+
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1
+        fade.toValue = 0
+        fade.duration = duration
+
+        for animation in [flight, scale, fade] {
+            animation.isRemovedOnCompletion = false
+            animation.fillMode = .forwards
+        }
+        layer.add(flight, forKey: "flight")
+        layer.add(scale, forKey: "scale")
+        layer.add(fade, forKey: "fade")
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
+            UpdateFlightSound.arrival?.play()
+            overlay.orderOut(nil)
         }
     }
 
@@ -400,6 +529,7 @@ struct AppListView: View {
                     }
                 },
                 updateApp: { app in
+                    showUpdateFlight(for: app)
                     await viewModel.update(app) { url in
                         NSWorkspace.shared.open(url)
                     }
@@ -471,12 +601,47 @@ struct AppListView: View {
 
 private struct ProgressOverlay: View {
     let text: String
+    let appName: String?
+    let appPath: URL?
+    let queueSummary: UpdateQueueSummary?
+    let queuedApps: [AppRecord]
     let cancel: () -> Void
+
+    private var visibleQueuedApps: [AppRecord] {
+        queuedApps
+    }
 
     var body: some View {
         ZStack {
-            Color.black.opacity(0.08)
             VStack(spacing: 12) {
+                if let appName {
+                    HStack(spacing: 12) {
+                        if let appPath {
+                            Image(nsImage: NSWorkspace.shared.icon(forFile: appPath.path))
+                                .resizable()
+                                .interpolation(.high)
+                                .frame(width: 56, height: 56)
+                        }
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(appName)
+                                .font(.system(size: 16, weight: .semibold))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            if let queueSummary {
+                                Text("\(queueSummary.position)/\(queueSummary.total)")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(Capsule().fill(.quaternary))
+                            }
+                        }
+                    }
+                    if !visibleQueuedApps.isEmpty {
+                        queuedIconStack
+                    }
+                }
                 ProgressView()
                 Text(text)
                     .font(.system(size: 13))
@@ -485,12 +650,49 @@ private struct ProgressOverlay: View {
                     .monospacedDigit()
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(minWidth: 260)
+            .frame(minWidth: 300, maxWidth: 380)
             .padding(20)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+            .shadow(color: .black.opacity(0.18), radius: 18, y: 6)
         }
+        .allowsHitTesting(false)
         .background(EscapeKeyCatcher(action: cancel).frame(width: 0, height: 0))
     }
+
+    private var queuedIconStack: some View {
+        HStack(spacing: -7) {
+            ForEach(Array(visibleQueuedApps.indices), id: \.self) { index in
+                Image(nsImage: NSWorkspace.shared.icon(forFile: visibleQueuedApps[index].path.path))
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 22, height: 22)
+                    .background(Color(nsColor: .windowBackgroundColor))
+                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5)
+                            .strokeBorder(
+                                Color.primary.opacity(0.22),
+                                lineWidth: 1.5
+                            )
+                            .allowsHitTesting(false)
+                    )
+                    .zIndex(Double(visibleQueuedApps.count - index))
+            }
+        }
+    }
+}
+
+private enum UpdateFlightSound {
+    static let arrival: NSSound? = NSSound(named: NSSound.Name("Submarine"))
+        ?? NSSound(
+            contentsOfFile: "/System/Library/Sounds/Submarine.aiff",
+            byReference: true
+        )
+}
+
+private final class UpdateFlightWindow: NSWindow {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
 }
 
 private struct EscapeKeyCatcher: NSViewRepresentable {
@@ -2362,6 +2564,7 @@ private struct AppCatalogTableView: NSViewRepresentable {
             coordinator?.updateTableFrame()
         }
         context.coordinator.apps = apps
+        context.coordinator.reloadData()
         context.coordinator.updateTableFrame(topInset: topInset)
         return containerView
     }
@@ -2373,6 +2576,8 @@ private struct AppCatalogTableView: NSViewRepresentable {
 
         scrollView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 8, right: 0)
         scrollView.scrollerInsets = NSEdgeInsets(top: topInset, left: 0, bottom: 0, right: 0)
+        let appsChanged = context.coordinator.apps != apps
+        let previousSelection = context.coordinator.selectedAppID.wrappedValue
         context.coordinator.apps = apps
         context.coordinator.selectedAppID = $selectedAppID
         context.coordinator.showInfo = showInfo
@@ -2380,9 +2585,11 @@ private struct AppCatalogTableView: NSViewRepresentable {
         context.coordinator.updateApp = updateApp
         context.coordinator.editSelfUpdateURLHandler = editSelfUpdateURL
         context.coordinator.ignoreUpdates = ignoreUpdates
-        context.coordinator.reloadData()
+        if appsChanged {
+            context.coordinator.reloadData()
+        }
         context.coordinator.updateTableFrame(topInset: topInset)
-        context.coordinator.syncSelection(scrollToSelection: true)
+        context.coordinator.syncSelection(scrollToSelection: previousSelection != selectedAppID)
     }
 
     private static func makeColumns() -> [NSTableColumn] {

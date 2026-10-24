@@ -81,42 +81,28 @@ final class SparkleAppcastUpdateCheckerTests: XCTestCase {
         )
     }
 
-    func testUsesBundledRecipeWhenSparkleFeedRequiresQueryParameters() throws {
+    func testUsesRecipeWhenSparkleFeedRequiresQueryParameters() throws {
         let brokenFeedURL = URL(string: "https://example.com/update.php")!
         let recipeFeedURL = URL(string: "https://example.com/update.php?appName=Example&appVersion=5")!
         let packageURL = URL(string: "https://example.com/Example%205.2.0.zip")!
         let recipe = UpdateRecipe(
             id: "com.example.manual",
             name: "Manual",
-            recipePrompt: nil,
-            match: UpdateRecipe.Match(
-                bundleIdentifier: "com.example.manual",
-                appName: "Manual",
-                officialHost: "example.com"
-            ),
-            checks: [
-                UpdateRecipe.Check(
-                    url: recipeFeedURL,
-                    extract: UpdateRecipe.Extract(
-                        type: .regex,
-                        pattern: #"sparkle:shortVersionString="([0-9.]+)""#,
-                        versionGroup: 1
-                    )
-                ),
-            ],
-            updatePageURL: URL(string: "https://example.com/manual")!,
-            download: UpdateRecipe.Download(
-                url: nil,
-                sourceURL: recipeFeedURL,
-                pattern: #"url="([^"]+\.zip)""#,
-                urlGroup: 1
-            )
+            match: UpdateRecipe.Match(bundleIdentifier: "com.example.manual"),
+            source: .sparkle(feedURL: ArchString(recipeFeedURL.absoluteString), asset: nil),
+            updatePageURL: URL(string: "https://example.com/manual")!
         )
         let checker = SparkleAppcastUpdateChecker(
             fetchData: { url in
                 XCTAssertEqual(url, recipeFeedURL)
                 return Data("""
-                <enclosure sparkle:shortVersionString="5.2.0" url="\(packageURL.absoluteString)" />
+                <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+                  <channel>
+                    <item>
+                      <enclosure sparkle:shortVersionString="5.2.0" url="\(packageURL.absoluteString)" />
+                    </item>
+                  </channel>
+                </rss>
                 """.utf8)
             },
             recipeStore: StubSparkleRecipeStore(recipes: [recipe])
@@ -132,36 +118,54 @@ final class SparkleAppcastUpdateCheckerTests: XCTestCase {
         XCTAssertEqual(apps.first?.updateURLIsDirectDownload, true)
     }
 
+    func testNoneRecipeKeepsUsingTheAppsOwnSparkleFeed() throws {
+        let feedURL = URL(string: "https://example.com/appcast.xml")!
+        let recipe = UpdateRecipe(
+            id: "com.example.manual",
+            name: "Manual",
+            match: UpdateRecipe.Match(bundleIdentifier: "com.example.manual"),
+            source: .none(reason: .selfUpdatesOnly)
+        )
+        let checker = SparkleAppcastUpdateChecker(
+            fetchData: { url in
+                XCTAssertEqual(url, feedURL)
+                return Data("""
+                <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+                  <channel>
+                    <item>
+                      <enclosure sparkle:shortVersionString="2.0" url="https://example.com/Manual-2.0.zip" />
+                    </item>
+                  </channel>
+                </rss>
+                """.utf8)
+            },
+            recipeStore: StubSparkleRecipeStore(recipes: [recipe])
+        )
+
+        let apps = try checker.checkUpdates(for: [makeApp(feedURL: feedURL, shortVersion: "1.0")])
+
+        XCTAssertEqual(
+            apps.first?.updateStatus,
+            .updateAvailable(installedVersion: "1.0", latestVersion: "2.0")
+        )
+        XCTAssertEqual(apps.first?.updateURL, URL(string: "https://example.com/Manual-2.0.zip"))
+    }
+
     func testRecipeCanCompareLatestVersionWithBundleBuildVersion() throws {
         let feedURL = URL(string: "https://files.example.com/snapshots/")!
         let packageURL = URL(string: "https://files.example.com/snapshots/App-2026.06.12.dmg")!
         let recipe = UpdateRecipe(
             id: "com.example.manual",
             name: "Manual",
-            recipePrompt: nil,
-            installedVersionSource: .buildVersion,
-            match: UpdateRecipe.Match(
-                bundleIdentifier: "com.example.manual",
-                appName: "Manual",
-                officialHost: "example.com"
+            match: UpdateRecipe.Match(bundleIdentifier: "com.example.manual"),
+            installedVersion: .buildVersion,
+            source: .html(
+                checks: [UpdateRecipe.HTMLCheck(url: ArchString(feedURL.absoluteString), pattern: #"App-([0-9.]+)\.dmg"#)],
+                select: .max,
+                download: nil
             ),
-            checks: [
-                UpdateRecipe.Check(
-                    url: feedURL,
-                    extract: UpdateRecipe.Extract(
-                        type: .linkRegex,
-                        pattern: #"App-([0-9.]+)\.dmg"#,
-                        versionGroup: 1
-                    )
-                ),
-            ],
-            updatePageURL: feedURL,
-            download: UpdateRecipe.Download(
-                url: packageURL,
-                sourceURL: nil,
-                pattern: nil,
-                urlGroup: nil
-            )
+            packageURL: ArchString(packageURL.absoluteString),
+            updatePageURL: feedURL
         )
         let checker = SparkleAppcastUpdateChecker(
             fetchData: { _ in Data("App-2026.06.12.dmg".utf8) },
@@ -200,5 +204,7 @@ private struct StubSparkleRecipeStore: UpdateRecipeStoring {
         self.recipes = recipes
     }
 
-    func load() throws -> [UpdateRecipe] { recipes }
+    func loadReport() throws -> RecipeLoadReport { RecipeLoadReport(recipes: recipes) }
+
+    func saveUserRecipe(_ recipe: UpdateRecipe) throws {}
 }

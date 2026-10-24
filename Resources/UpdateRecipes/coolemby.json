@@ -1,13 +1,20 @@
 {
+  "schemaVersion": 2,
   "id": "dev.coolmby.coolemby",
   "name": "CoolEmby",
-  "recipePrompt": "这个规则用于识别本机自开发 CoolEmby（原生 Swift app，Resources 里只有图标和 nib）。二进制里没有任何 https 更新地址，dev.coolmby.* 这个域名也不存在解析，确认没有公开分发源，当前不自动联网抽取版本。",
+  "revision": 1,
+  "baseRevision": null,
+  "notes": "这个规则用于识别本机自开发 CoolEmby（原生 Swift app，Resources 里只有图标和 nib）。二进制里没有任何 https 更新地址，dev.coolmby.* 这个域名也不存在解析，确认没有公开分发源，当前不自动联网抽取版本。",
   "match": {
     "bundleIdentifier": "dev.coolmby.coolemby",
-    "appName": "CoolEmby",
-    "officialHost": null
+    "appName": null,
+    "teamIdentifier": null
   },
-  "checks": [],
-  "updatePageURL": null,
-  "download": null
+  "installedVersion": null,
+  "source": {
+    "type": "none",
+    "reason": "noPublicChannel"
+  },
+  "packageURL": null,
+  "updatePageURL": null
 }

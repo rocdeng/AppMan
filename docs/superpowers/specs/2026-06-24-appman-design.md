@@ -23,7 +23,7 @@ AppMan 是一个 macOS 原生 App 管理器，用来管理用户安装的应用�
 | UI | SwiftUI |
 | 系统能力 | Swift、FileManager、Bundle/Info.plist 解析、代码签名信息读取 |
 | 命令集成 | Homebrew Cask 通过 `brew`；Mac App Store 通过 Apple lookup API 检查并跳转 App Store |
-| 本地数据 | 第一版当前使用 JSON 文件保存扫描缓存、偏好设置、忽略检查列表、手动更新网址和更新规则；后续需要复杂查询时再迁移 SQLite |
+| 本地数据 | 第一版当前使用 JSON 文件保存扫描缓存、偏好设置、忽略检查列表和更新规则；后续需要复杂查询时再迁移 SQLite |
 | 支持目录 | `~/Library/Application Support/AppMan/` |
 | 隔离区 | 后续卸载恢复能力使用 `~/Library/Application Support/AppMan/Quarantine/` |
 
@@ -136,49 +136,36 @@ AppMan 第一版扫描以下目录：
 | 后续检查 | 已保存网址后直接检查；如果命中内置或用户 recipe，则按 recipe 检查 |
 | 异常降级 | 域名变化、签名不匹配、下载来源变化时要求重新确认 |
 
-信任记录字段：
+用户确认的网址不再单独保存。确认后 AppMan 先用 detector 探测出能解析该网址的结构化来源（GitHub Release、Sparkle、JSON API、重定向下载），把结果写成一个用户 Recipe（`~/Library/Application Support/AppMan/update-recipes/<id>.json`）；探测不出结构化来源时写成 `heuristic` 来源，之后每次检查按同样的 detector 链处理。
 
-| 字段 | 用途 |
-|---|---|
-| `id` | 同一 Bundle ID 有多个本地副本时按 App 路径派生 ID 区分 |
-| `app_name` | 展示用 |
-| `bundle_id` | 绑定 App 身份；后续优先按 Bundle ID 复用记录 |
-| `update_url` | 用户确认或手动输入的官网 / 下载页 / 更新检查页 |
-| `confirmed_at` | 确认时间 |
+如果没有可匹配 Recipe，检查结果显示“待确认”或“需手动输入”，不能频繁弹窗打断用户。只有 `heuristic` 来源的网址无法解析版本时，才显示“无法检测”。
 
-如果没有确认网址、没有手动网址、也没有可匹配 recipe，检查结果显示“待确认”或“需手动输入”，不能频繁弹窗打断用户。只有用户已确认 / 手动输入的网址无法解析版本时，才显示“无法检测”。
+旧版 `self-update-sources.json` 在首次启动时迁移为 `heuristic` 用户 Recipe，原文件改名为 `self-update-sources.json.migrated`。已被内置或用户 Recipe 覆盖的记录不迁移。
 
 ## 手动安装 App 更新规则
 
-为了覆盖不同 App 官网结构，第一版支持可配置的 JSON recipe。recipe 是“预发布规则”或用户规则，用于描述如何匹配 App、访问哪个页面、以及如何提取版本号。
+手动安装 App 通过 JSON Recipe 描述“如何匹配 App、去哪里取最新版本和安装包”。格式是 v2：用带类型的 `source` 取代原来的“URL + 正则”。完整字段、各 `source.type` 的行为、加载与覆盖规则见 `docs/update-recipe-v2.md`；设计动机见 `docs/superpowers/specs/2026-10-11-update-recipe-design-review.md`。
 
-| 字段 | 说明 |
+| 要点 | 说明 |
 |---|---|
-| `id` | 规则唯一 ID，通常用 Bundle ID 或稳定 slug |
-| `name` | 展示和排序用名称 |
-| `recipePrompt` | 给 AI / Codex 阅读的规则说明，记录官网判断、页面结构和注意事项 |
-| `match.bundleIdentifier` | 按 Bundle ID 匹配 |
-| `match.appName` | 按 App 名匹配 |
-| `match.officialHost` | 已确认官网 host 匹配 |
-| `checks[].url` | 需要抓取的网页或接口 |
-| `checks[].extract` | 版本提取规则，当前支持 `regex` 和 `linkRegex` |
-| `updatePageURL` | 更新页；当无法解析安装包 URL 时作为点击最新版本号的兜底跳转目标 |
-| `download` | 安装包下载规则；能稳定下载时写明固定 URL 或 `sourceURL + pattern + urlGroup`，不能确认时显式写 `null` |
+| 匹配 | 只有一个匹配器，Sparkle 和手动安装共用。声明了 `bundleIdentifier` 就只比 Bundle ID；`appName` 只在没有 Bundle ID 时使用；可选 `teamIdentifier` 必须与已安装 App 的代码签名一致 |
+| 来源类型 | `githubRelease`、`sparkle`、`electronUpdater`、`json`、`homebrewCask`、`redirect`、`html`（兜底）、`none`（写明原因）、`heuristic`（仅用户 Recipe） |
+| 架构 | 地址和正则可以写成 `{"arm64": …, "x86_64": …}`，运行时按当前 Mac 选择；没有当前架构的条目时显示“不支持”，不会装错架构 |
+| 请求 | 同一轮检查里同一个 URL 只请求一次；GitHub API 匿名限额每小时 60 次，开发时可设置 `GITHUB_TOKEN` |
+| 版本比较 | 统一使用 `AppVersionComparator` |
 
 规则来源：
 
 | 来源 | 路径 |
 |---|---|
-| 内置预发布规则 | `Resources/UpdateRecipes/*.json` |
-| 用户自定义规则 | `~/Library/Application Support/AppMan/update-recipes/*.json` |
+| 内置规则 | `Resources/UpdateRecipes/*.json` |
+| 用户规则 | `~/Library/Application Support/AppMan/update-recipes/*.json` |
 
-当前内置规则可以先覆盖本机已扫描到的一批 `SELF` App。后续如果某个 App 无法检测，Codex 可以分析官网后补充 recipe。
+加载时单个文件解析失败只跳过该文件，启动后弹窗列出。同 `id` 的用户规则覆盖内置规则；如果用户规则的 `baseRevision` 小于内置规则的 `revision`，说明内置规则之后更新过，用户规则被停用（文件改名为 `.stale` 保留）并提示一次。
 
-内置 recipe 必须声明 `download` 字段。`download: null` 表示已经研究过但暂时没有可信安装包下载规则，不等同于漏填。
+`source.type = none` 的内置 Recipe 用 `reason` 区分：`bundled`（随其他 App 更新）和 `selfUpdatesOnly` 显示“暂不支持检查”；`noPublicChannel` 显示“需手动输入”，点击后预填 `updatePageURL`。
 
-已补充专用公开规则的 App 包括 Android Studio、Google Chrome、Microsoft Edge、QQ、Tencent Lemon、WeChat 和 Warp。其中 Warp 当前只能检测 GitHub release 版本，未发现稳定安装包直链，点击更新时走官网兜底。
-
-如果内置 recipe 仅用于记录“已研究但暂无稳定检测方式”，其 `checks` 可以为空；这类 App 检查后显示“需手动输入”，点击后会预填 `updatePageURL` 作为用户确认 / 修改的兜底网址。
+用 `swift run AppManRecipeProbe [recipe 片段…]` 以与 App 相同的执行器验证 Recipe；`--no-download` 跳过安装包地址探测。
 
 ## 手动安装 App Detector
 
@@ -201,7 +188,7 @@ AppMan 第一版扫描以下目录：
 | Homebrew Cask | `brew outdated --cask` | `brew upgrade --cask <token>` |
 | Mac App Store | Apple lookup API，优先 Bundle ID，必要时 Adam ID | 打开 `macappstore://` 对应 App 页面 |
 | Sparkle | 读取 appcast feed，取最高版本 | 打开更新地址，不强行替代 App 内更新器 |
-| 手动安装 | recipe、已确认网址、Google/TinyFish 候选、手动输入网址；检测最新版本时同时尝试解析 `.dmg`、`.pkg`、`.zip` 安装包链接 | 点击最新版本号时直接下载最新安装包到 `~/Downloads/AppMan/`；下载完成后自动打开安装包，由 macOS 处理 dmg 挂载、压缩包解压或 pkg 安装器打开 |
+| 手动安装 | 内置或用户 Recipe、Google/TinyFish 候选、手动输入网址；检测最新版本时同时尝试解析 `.dmg`、`.pkg`、`.zip` 安装包链接 | 点击最新版本号时直接下载最新安装包到 `~/Downloads/AppMan/`；下载完成后：dmg 和 zip 在校验后自动替换，pkg 交给 macOS 安装器打开 |
 
 检查更新并发限制为 3，避免一次性对大量手动 App 发起过多网络请求。
 
@@ -262,8 +249,7 @@ AppMan 第一版扫描以下目录：
 | `apps-cache.json` | 扫描缓存，包含 App 基本信息、来源、更新状态和更新地址 |
 | `preferences.json` | 偏好设置，包括启动自动检查更新和 TinyFish API Key |
 | `ignored-updates.json` | 忽略更新检查列表 |
-| `self-update-sources.json` | 用户确认或手动输入的手动 App 更新网址 |
-| `update-recipes/*.json` | 用户自定义更新规则 |
+| `update-recipes/*.json` | 用户更新规则，包括用户确认过更新网址的 App |
 | `Resources/UpdateRecipes/*.json` | App 内置预发布更新规则 |
 
 ## 错误处理

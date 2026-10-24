@@ -1,13 +1,20 @@
 {
+  "schemaVersion": 2,
   "id": "com.trae.solo.app",
   "name": "TRAE SOLO",
-  "recipePrompt": "这个规则用于识别 TRAE SOLO（Bundle ID com.trae.solo.app）。它与 TRAE IDE（com.trae.app）是两条发布线：TRAE IDE 有官方接口 https://api.trae.ai/icube/api/v1/native/version/trae/latest（data.manifest.darwin.versions[].version），但把同一路径换成 solo / trae-solo / solo-app 都返回 Not Found；App 自带的 app-update.yml 是 provider: custom、url 为空，product.json 里只有上游 VSCode 版本 1.107.1，没有 SOLO 自己的 updateUrl。为避免把 TRAE IDE 的版本（3.x）误报成 SOLO（0.1.x）的更新，当前不自动抽取版本，只固定身份并跳官网下载页。",
+  "revision": 1,
+  "baseRevision": null,
+  "notes": "这个规则用于识别 TRAE SOLO（Bundle ID com.trae.solo.app）。它与 TRAE IDE（com.trae.app）是两条发布线：TRAE IDE 有官方接口 https://api.trae.ai/icube/api/v1/native/version/trae/latest（data.manifest.darwin.versions[].version），但把同一路径换成 solo / trae-solo / solo-app 都返回 Not Found；App 自带的 app-update.yml 是 provider: custom、url 为空，product.json 里只有上游 VSCode 版本 1.107.1，没有 SOLO 自己的 updateUrl。为避免把 TRAE IDE 的版本（3.x）误报成 SOLO（0.1.x）的更新，当前不自动抽取版本，只固定身份并跳官网下载页。",
   "match": {
     "bundleIdentifier": "com.trae.solo.app",
-    "appName": "TRAE SOLO",
-    "officialHost": "trae.ai"
+    "appName": null,
+    "teamIdentifier": null
   },
-  "checks": [],
-  "updatePageURL": "https://www.trae.ai/download",
-  "download": null
+  "installedVersion": null,
+  "source": {
+    "type": "none",
+    "reason": "noPublicChannel"
+  },
+  "packageURL": null,
+  "updatePageURL": "https://www.trae.ai/download"
 }

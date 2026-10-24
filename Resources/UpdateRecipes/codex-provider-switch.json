@@ -1,13 +1,20 @@
 {
+  "schemaVersion": 2,
   "id": "local.codex-provider-switch",
   "name": "Codex Provider Switch",
-  "recipePrompt": "这个规则用于识别本机自建的 Codex Provider Switch（Bundle ID local.codex-provider-switch，local. 前缀说明是本地打包的小工具）。它没有任何官方发布源，之前的联网搜索把一篇 Medium 教程当成官方页面并停在「待确认」。这里固定身份、不做版本抽取，避免再被搜索结果误判。",
+  "revision": 1,
+  "baseRevision": null,
+  "notes": "这个规则用于识别本机自建的 Codex Provider Switch（Bundle ID local.codex-provider-switch，local. 前缀说明是本地打包的小工具）。它没有任何官方发布源，之前的联网搜索把一篇 Medium 教程当成官方页面并停在「待确认」。这里固定身份、不做版本抽取，避免再被搜索结果误判。",
   "match": {
     "bundleIdentifier": "local.codex-provider-switch",
-    "appName": "Codex Provider Switch",
-    "officialHost": null
+    "appName": null,
+    "teamIdentifier": null
   },
-  "checks": [],
-  "updatePageURL": null,
-  "download": null
+  "installedVersion": null,
+  "source": {
+    "type": "none",
+    "reason": "noPublicChannel"
+  },
+  "packageURL": null,
+  "updatePageURL": null
 }

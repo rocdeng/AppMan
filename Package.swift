@@ -9,12 +9,17 @@ let package = Package(
     ],
     products: [
         .library(name: "AppManCore", targets: ["AppManCore"]),
-        .executable(name: "AppMan", targets: ["AppManApp"])
+        .executable(name: "AppMan", targets: ["AppManApp"]),
+        .executable(name: "AppManRecipeProbe", targets: ["AppManRecipeProbe"])
     ],
     targets: [
         .target(name: "AppManCore"),
         .executableTarget(
             name: "AppManApp",
+            dependencies: ["AppManCore"]
+        ),
+        .executableTarget(
+            name: "AppManRecipeProbe",
             dependencies: ["AppManCore"]
         ),
         .testTarget(
@@ -26,7 +31,10 @@ let package = Package(
         ),
         .testTarget(
             name: "AppManAppTests",
-            dependencies: ["AppManApp", "AppManCore"]
+            dependencies: ["AppManApp", "AppManCore"],
+            resources: [
+                .copy("Fixtures")
+            ]
         )
     ]
 )

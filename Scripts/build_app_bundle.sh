@@ -13,6 +13,14 @@ recipes_dir="$project_root/Resources/UpdateRecipes"
 sdk_path="$(xcrun --sdk macosx --show-sdk-path)"
 signing_identity="AppMan Local Code Signing"
 signing_keychain="$HOME/Library/Keychains/login.keychain-db"
+version_file="$project_root/VERSION"
+current_version="$(tr -d '[:space:]' < "$version_file" 2>/dev/null || printf '1.0.0')"
+if [[ ! "$current_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "VERSION 文件格式无效（应为 x.y.z）：$current_version" >&2
+  exit 1
+fi
+build_number="$(date +%Y%m%d%H%M%S)"
+next_version="${current_version%.*}.$(( ${current_version##*.} + 1 ))"
 
 timestamp="$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$scratch_dir/clang-module-cache" "$scratch_dir/swiftpm-module-cache"
@@ -48,7 +56,7 @@ if [[ -d "$recipes_dir" ]]; then
   cp -R "$recipes_dir" "$resources_dir/UpdateRecipes"
 fi
 
-cat > "$plist_file" <<'PLIST'
+cat > "$plist_file" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -66,9 +74,11 @@ cat > "$plist_file" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1</string>
+    <string>${current_version}</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>${build_number}</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>作者：Roc Deng</string>
 </dict>
 </plist>
 PLIST
@@ -82,5 +92,8 @@ fi
 codesign --force --deep --sign "$signing_identity" --keychain "$signing_keychain" --timestamp=none \
   --identifier com.dengpeng.AppMan "$bundle_dir"
 codesign --verify --deep --strict --verbose=2 "$bundle_dir"
+
+printf '%s\n' "$next_version" > "$version_file"
+echo "Version: $current_version (build $build_number)；下次构建：$next_version"
 
 echo "$bundle_dir"

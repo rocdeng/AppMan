@@ -1,13 +1,20 @@
 {
+  "schemaVersion": 2,
   "id": "com.futuredream.coolmega",
   "name": "CoolMega",
-  "recipePrompt": "这个规则用于识别 CoolMega（Tauri 应用）。二进制里除了 MEGA 自己的 API（g.api.mega.co.nz）和 Tauri 框架仓库链接外，没有任何 updater endpoint 或 latest.json 配置，说明它没有启用 Tauri 自动更新，也查不到公开发布页；扫描结果曾误命中 MEGA 官方站和 Linux 包名。当前不抽取版本。",
+  "revision": 1,
+  "baseRevision": null,
+  "notes": "这个规则用于识别 CoolMega（Tauri 应用）。二进制里除了 MEGA 自己的 API（g.api.mega.co.nz）和 Tauri 框架仓库链接外，没有任何 updater endpoint 或 latest.json 配置，说明它没有启用 Tauri 自动更新，也查不到公开发布页；扫描结果曾误命中 MEGA 官方站和 Linux 包名。当前不抽取版本。",
   "match": {
     "bundleIdentifier": "com.futuredream.coolmega",
-    "appName": "CoolMega",
-    "officialHost": null
+    "appName": null,
+    "teamIdentifier": null
   },
-  "checks": [],
-  "updatePageURL": null,
-  "download": null
+  "installedVersion": null,
+  "source": {
+    "type": "none",
+    "reason": "noPublicChannel"
+  },
+  "packageURL": null,
+  "updatePageURL": null
 }

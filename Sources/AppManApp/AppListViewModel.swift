@@ -1,10 +1,16 @@
 import AppManCore
 import AppKit
+import CryptoKit
 import Foundation
 
 struct DownloadProgress: Equatable, Sendable {
     let bytesReceived: Int64
     let totalBytes: Int64?
+}
+
+struct UpdateQueueSummary: Equatable, Sendable {
+    let position: Int
+    let total: Int
 }
 
 struct AppInfoDetails: Equatable {
@@ -78,6 +84,12 @@ private struct WebsiteLink: Equatable {
     let url: URL
 }
 
+/// 启动时对用户 Recipe 目录做的一次性维护：迁移旧版手动网址、停用过期覆盖。
+/// 只有 App 入口传入；其他构造路径（测试、预览）不会改动用户目录。
+struct RecipeMaintenance {
+    var legacyMigrator = LegacySelfUpdateSourceMigrator()
+}
+
 struct RecipeValidationPresentation: Identifiable, Equatable {
     enum State: Equatable {
         case validating
@@ -129,8 +141,17 @@ final class AppListViewModel: ObservableObject {
     @Published var tinyFishAPIKey = ""
     @Published var errorMessage: String?
     @Published var recipeValidationNotice: String?
+    /// 启动时发现的 Recipe 问题（文件损坏、用户规则已过期）；用户关闭后清空。
+    @Published var recipeLoadNotice: String?
+    /// init 时就生成的提示。SwiftUI 的 alert 在首次渲染时绑定已为 true 就不会弹出，
+    /// 所以要等视图出现后再通过 `presentPendingRecipeLoadNotice` 发布。
+    private var pendingRecipeLoadNotice: String?
     @Published private(set) var recipeValidationPresentation: RecipeValidationPresentation?
     @Published private(set) var downloadFailurePrompt: DownloadFailurePrompt?
+    @Published private(set) var updateQueueSummary: UpdateQueueSummary?
+    @Published private(set) var updatingAppName: String?
+    @Published private(set) var updatingAppPath: URL?
+    @Published private(set) var queuedApps: [AppRecord] = []
 
     var hasCachedApps: Bool {
         !apps.isEmpty
@@ -142,7 +163,8 @@ final class AppListViewModel: ObservableObject {
     private let appCache: AppRecordCache
     private let ignoreListStore: UpdateIgnoreListStore
     private let preferencesStore: AppPreferencesStore
-    private let selfUpdateSourceStore: SelfUpdateSourceStore
+    private let recipeStore: any UpdateRecipeStoring
+    private let userRecipeFactory: UserUpdateRecipeFactory
     private let recipeValidationService: UpdateRecipeValidationService
     private let homebrewUpdater: HomebrewCaskUpdater
     private let downloadedAppInstaller: any DownloadedAppInstalling
@@ -153,7 +175,17 @@ final class AppListViewModel: ObservableObject {
     private let revealDownloadedPackage: @MainActor (URL) -> Void
     private let openDownloadedPackage: @MainActor (URL) -> Void
     private let recycleItems: @MainActor @Sendable ([URL]) async -> [URL]
-    private var currentUpdateTask: Task<Bool, Never>?
+    private struct PendingUpdate {
+        let app: AppRecord
+        let openURL: @MainActor (URL) -> Void
+    }
+
+    private var pendingUpdates: [PendingUpdate] = []
+    private var activeUpdateApp: AppRecord?
+    private var updateWorkerTask: Task<Void, Never>?
+    private var updateBatchCompleted = 0
+    private var updateBatchTotal = 0
+    private var updateFailures: [String] = []
 
     init(
         scanner: AppScanner = AppScanner(),
@@ -162,8 +194,10 @@ final class AppListViewModel: ObservableObject {
         appCache: AppRecordCache = AppRecordCache(),
         ignoreListStore: UpdateIgnoreListStore = UpdateIgnoreListStore(),
         preferencesStore: AppPreferencesStore = AppPreferencesStore(),
-        selfUpdateSourceStore: SelfUpdateSourceStore = SelfUpdateSourceStore(),
-        recipeValidationService: UpdateRecipeValidationService = UpdateRecipeValidationService(),
+        recipeStore: any UpdateRecipeStoring = CachedUpdateRecipeStore(),
+        userRecipeFactory: UserUpdateRecipeFactory = UserUpdateRecipeFactory(),
+        recipeMaintenance: RecipeMaintenance? = nil,
+        recipeValidationService: UpdateRecipeValidationService? = nil,
         homebrewUpdater: HomebrewCaskUpdater = HomebrewCaskUpdater(),
         downloadedAppInstaller: any DownloadedAppInstalling = DownloadedAppInstaller(),
         appBundleReader: AppBundleReader = AppBundleReader(),
@@ -196,8 +230,9 @@ final class AppListViewModel: ObservableObject {
         self.appCache = appCache
         self.ignoreListStore = ignoreListStore
         self.preferencesStore = preferencesStore
-        self.selfUpdateSourceStore = selfUpdateSourceStore
-        self.recipeValidationService = recipeValidationService
+        self.recipeStore = recipeStore
+        self.userRecipeFactory = userRecipeFactory
+        self.recipeValidationService = recipeValidationService ?? UpdateRecipeValidationService(recipeStore: recipeStore)
         self.homebrewUpdater = homebrewUpdater
         self.downloadedAppInstaller = downloadedAppInstaller
         self.appBundleReader = appBundleReader
@@ -207,6 +242,7 @@ final class AppListViewModel: ObservableObject {
         self.revealDownloadedPackage = revealDownloadedPackage
         self.openDownloadedPackage = openDownloadedPackage
         self.recycleItems = recycleItems
+        pendingRecipeLoadNotice = Self.prepareRecipes(store: recipeStore, maintenance: recipeMaintenance)
         ignoredApps = (try? ignoreListStore.load()) ?? []
         let preferences = (try? preferencesStore.load()) ?? AppPreferences()
         automaticallyChecksUpdatesOnLaunch = preferences.automaticallyChecksUpdatesOnLaunch
@@ -218,6 +254,59 @@ final class AppListViewModel: ObservableObject {
             try? appCache.save(reconciledApps)
         }
         apps = Self.markIgnored(reconciledApps, ignoredApps: ignoredApps)
+        AppDiagnostics.log(
+            "init cache: loaded=\(loadedCachedApps.count) pruned=\(cachedApps.count) reconciled=\(reconciledApps.count) apps=\(apps.count)"
+        )
+    }
+
+    /// 迁移旧版手动网址，并汇总 Recipe 加载问题。迁移失败不阻止启动，但要告诉用户。
+    private static func prepareRecipes(
+        store: any UpdateRecipeStoring,
+        maintenance: RecipeMaintenance?
+    ) -> String? {
+        var lines: [String] = []
+        if let maintenance {
+            do {
+                try maintenance.legacyMigrator.migrate(into: store)
+            } catch {
+                lines.append("旧版手动更新网址迁移失败：\(error.localizedDescription)")
+            }
+        }
+
+        do {
+            let report = try store.loadReport()
+            for failure in report.failures.prefix(5) {
+                lines.append("已跳过无法读取的 Recipe：\(failure.fileURL.lastPathComponent)（\(failure.message)）")
+            }
+            if report.failures.count > 5 {
+                lines.append("另有 \(report.failures.count - 5) 个 Recipe 文件无法读取")
+            }
+            if !report.staleOverrides.isEmpty {
+                // 过期规则只提示一次：改名为 .stale 保留原文件，之后不再加载。
+                // 只在 App 启动时做（maintenance != nil），避免测试或预览改动用户目录。
+                if maintenance != nil {
+                    try store.archiveStaleOverrides(report)
+                }
+                let preview = report.staleOverrides.prefix(5).joined(separator: "、")
+                let suffix = report.staleOverrides.count > 5 ? " 等" : ""
+                lines.append("内置规则已更新，已停用 \(report.staleOverrides.count) 个过期的自定义规则（原文件改名为 .stale 保留）：\(preview)\(suffix)")
+            }
+        } catch {
+            lines.append("Recipe 读取失败：\(error.localizedDescription)")
+        }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
+
+    func presentPendingRecipeLoadNotice() {
+        guard let notice = pendingRecipeLoadNotice else {
+            return
+        }
+        pendingRecipeLoadNotice = nil
+        recipeLoadNotice = notice
+    }
+
+    func dismissRecipeLoadNotice() {
+        recipeLoadNotice = nil
     }
 
     func scan() async {
@@ -233,15 +322,23 @@ final class AppListViewModel: ObservableObject {
             let installSourceResolver = self.installSourceResolver
             let appCache = self.appCache
             let ignoreListStore = self.ignoreListStore
+            let cachedApps = apps.isEmpty ? ((try? appCache.load()) ?? []) : apps
+            AppDiagnostics.log("scan start: apps=\(apps.count) mergeBase=\(cachedApps.count)")
             let resolvedApps = try await Task.detached(priority: .userInitiated) {
                 let apps = try scanner.scanInstalledApps()
                 let ignoredApps = try ignoreListStore.load()
-                let resolvedApps = Self.markIgnored(
-                    try installSourceResolver.resolveInstallSources(for: apps),
-                    ignoredApps: ignoredApps
+                let mergedApps = Self.reconcileCachedUpdateStatuses(
+                    Self.markIgnored(
+                        Self.mergingCachedUpdateInfo(
+                            try installSourceResolver.resolveInstallSources(for: apps),
+                            with: cachedApps
+                        ),
+                        ignoredApps: ignoredApps
+                    )
                 )
-                try appCache.save(resolvedApps)
-                return resolvedApps
+                try appCache.save(mergedApps)
+                AppDiagnostics.log("scan save: merged=\(mergedApps.count)")
+                return mergedApps
             }.value
 
             apps = resolvedApps
@@ -441,9 +538,13 @@ final class AppListViewModel: ObservableObject {
             return injectedUpdateChecker
         }
 
-        return CompositeAppUpdateChecker(selfHostedChecker: SelfHostedUpdateChecker(
-            googleSearcher: PreferredSelfUpdateSearcher(tinyFishAPIKey: tinyFishAPIKey)
-        ))
+        return CompositeAppUpdateChecker(
+            sparkleChecker: SparkleAppcastUpdateChecker(recipeStore: recipeStore),
+            selfHostedChecker: SelfHostedUpdateChecker(
+                googleSearcher: PreferredSelfUpdateSearcher(tinyFishAPIKey: tinyFishAPIKey),
+                recipeStore: recipeStore
+            )
+        )
     }
 
     func saveSelfUpdateURL(_ updateURL: URL, for app: AppRecord) async {
@@ -455,12 +556,22 @@ final class AppListViewModel: ObservableObject {
         errorMessage = nil
 
         do {
-            let sourceStore = selfUpdateSourceStore
+            let recipeStore = self.recipeStore
+            let recipeService = recipeValidationService
+            let factory = userRecipeFactory
             let appCache = self.appCache
             let currentApps = apps
             let updatedApps = try await Task.detached(priority: .userInitiated) {
-                try sourceStore.save(SelfUpdateSourceRecord(app: app, updateURL: updateURL))
-                let checker = SelfHostedUpdateChecker(sourceStore: sourceStore)
+                let report = try recipeStore.loadReport()
+                let existing = try recipeService.matchingRecipe(for: app)
+                let recipe = factory.makeRecipe(
+                    for: app,
+                    confirmedURL: updateURL,
+                    replacing: existing,
+                    existingIsUserRecipe: existing.map { report.userRecipeIDs.contains($0.id) } ?? false
+                )
+                try recipeStore.saveUserRecipe(recipe)
+                let checker = SelfHostedUpdateChecker(recipeStore: recipeStore)
                 let checkedApp = try checker.checkUpdates(for: [app]).first ?? app
                 let updatedApps = currentApps.map { existingApp in
                     existingApp.path == app.path ? checkedApp : existingApp
@@ -525,19 +636,17 @@ final class AppListViewModel: ObservableObject {
     }
 
     func update(_ app: AppRecord, openURL: @MainActor @escaping (URL) -> Void) async {
-        guard !isScanning, !isCheckingUpdates, !isUpdatingApp, !isUninstalling else {
+        guard !isScanning, !isCheckingUpdates, !isUninstalling else {
             return
         }
-
-        currentUpdateTask = Task { @MainActor in
-            await updateApp(app, openURL: openURL, refreshAfterHomebrewUpdate: true)
+        guard let worker = enqueueUpdate(app, openURL: openURL) else {
+            return
         }
-        _ = await currentUpdateTask?.value
-        currentUpdateTask = nil
+        await worker.value
     }
 
     func updateAll(openURL: @MainActor @escaping (URL) -> Void) async {
-        guard !isScanning, !isCheckingUpdates, !isUpdatingApp, !isUninstalling else {
+        guard !isScanning, !isCheckingUpdates, !isUninstalling else {
             return
         }
 
@@ -554,19 +663,135 @@ final class AppListViewModel: ObservableObject {
             return
         }
 
-        var didUpdateHomebrewCask = false
+        var worker: Task<Void, Never>?
         for app in appsToUpdate {
-            let didUpdate = await updateApp(app, openURL: openURL, refreshAfterHomebrewUpdate: false)
-            didUpdateHomebrewCask = didUpdateHomebrewCask || didUpdate
+            worker = enqueueUpdate(app, openURL: openURL) ?? worker
         }
-
-        if didUpdateHomebrewCask {
-            await refreshHomebrewUpdateStatuses()
-        }
+        await worker?.value
     }
 
     func cancelUpdate() {
-        currentUpdateTask?.cancel()
+        updateWorkerTask?.cancel()
+        pendingUpdates.removeAll()
+        activeUpdateApp = nil
+        updateQueueSummary = nil
+        updatingAppName = nil
+        updatingAppPath = nil
+        queuedApps = []
+    }
+
+    private func isQueuedOrActive(_ app: AppRecord) -> Bool {
+        let path = app.path.standardizedFileURL.path
+        if activeUpdateApp?.path.standardizedFileURL.path == path {
+            return true
+        }
+        return pendingUpdates.contains { $0.app.path.standardizedFileURL.path == path }
+    }
+
+    @discardableResult
+    private func enqueueUpdate(
+        _ app: AppRecord,
+        openURL: @MainActor @escaping (URL) -> Void
+    ) -> Task<Void, Never>? {
+        guard !isQueuedOrActive(app) else {
+            return nil
+        }
+
+        if updateWorkerTask == nil {
+            updateBatchCompleted = 0
+            updateBatchTotal = 0
+            updateFailures = []
+        }
+        pendingUpdates.append(PendingUpdate(app: app, openURL: openURL))
+        queuedApps = pendingUpdates.map(\.app)
+        updateBatchTotal += 1
+        updateQueueSummary = UpdateQueueSummary(
+            position: updateBatchCompleted + 1,
+            total: updateBatchTotal
+        )
+
+        if let updateWorkerTask {
+            return updateWorkerTask
+        }
+        let worker = Task {
+            await self.drainUpdateQueue()
+        }
+        updateWorkerTask = worker
+        return worker
+    }
+
+    private func drainUpdateQueue() async {
+        var lastUpdatedHomebrewApp: AppRecord?
+
+        while !Task.isCancelled {
+            if pendingUpdates.isEmpty {
+                guard let homebrewApp = lastUpdatedHomebrewApp else {
+                    break
+                }
+                // 刷新期间可能有新任务入队，循环会重新检查 pendingUpdates。
+                lastUpdatedHomebrewApp = nil
+                await refreshHomebrewUpdateStatuses(preferredApp: homebrewApp)
+                continue
+            }
+
+            let item = pendingUpdates.removeFirst()
+            queuedApps = pendingUpdates.map(\.app)
+            activeUpdateApp = item.app
+            updatingAppName = item.app.name
+            updatingAppPath = item.app.path
+            updateQueueSummary = UpdateQueueSummary(
+                position: updateBatchCompleted + 1,
+                total: updateBatchTotal
+            )
+
+            errorMessage = nil
+            downloadFailurePrompt = nil
+            let didUpdate = await updateApp(
+                item.app,
+                openURL: item.openURL,
+                refreshAfterHomebrewUpdate: false
+            )
+
+            if Task.isCancelled {
+                break
+            }
+
+            if case .homebrewCask = item.app.installSource, didUpdate {
+                lastUpdatedHomebrewApp = item.app
+            }
+
+            if let message = errorMessage ?? downloadFailurePrompt?.message {
+                if updateBatchTotal > 1 {
+                    updateFailures.append("\(item.app.name)：\(message)")
+                    errorMessage = nil
+                    downloadFailurePrompt = nil
+                }
+            }
+
+            updateBatchCompleted += 1
+            activeUpdateApp = nil
+            updatingAppName = nil
+            updatingAppPath = nil
+        }
+
+        if Task.isCancelled {
+            pendingUpdates.removeAll()
+        }
+
+        if !Task.isCancelled, !updateFailures.isEmpty {
+            let failures = updateFailures
+            errorMessage = "\(failures.count) 个应用未能完成更新：\n" + failures.joined(separator: "\n")
+        }
+
+        updateQueueSummary = nil
+        updatingAppName = nil
+        updatingAppPath = nil
+        queuedApps = []
+        activeUpdateApp = nil
+        updateWorkerTask = nil
+        updateBatchCompleted = 0
+        updateBatchTotal = 0
+        updateFailures = []
     }
 
     func clearStatusMessage() {
@@ -688,7 +913,11 @@ final class AppListViewModel: ObservableObject {
                     : "正在解压缩并安装 App..."
                 let installer = downloadedAppInstaller
                 let result = try await Task.detached(priority: .userInitiated) {
-                    try installer.install(packageURL: destinationURL, replacing: app) { [weak self] progress in
+                    try installer.install(
+                        packageURL: destinationURL,
+                        replacing: app,
+                        expectedSHA256: app.updatePackageSHA256
+                    ) { [weak self] progress in
                         Task { @MainActor [weak self] in
                             switch progress {
                             case .requestingQuit:
@@ -763,10 +992,6 @@ final class AppListViewModel: ObservableObject {
         if let recipe = try? recipeValidationService.matchingRecipe(for: app),
            let updatePageURL = recipe.updatePageURL {
             return updatePageURL
-        }
-
-        if let source = try? selfUpdateSourceStore.record(for: app) {
-            return source.updateURL
         }
 
         guard let updateURL = app.updateURL,
@@ -871,6 +1096,28 @@ final class AppListViewModel: ObservableObject {
             var ignoredApp = app
             ignoredApp.updateStatus = .ignored
             return ignoredApp
+        }
+    }
+
+    /// 重新扫描只刷新应用元数据，保留上次检查得到的更新信息。
+    nonisolated static func mergingCachedUpdateInfo(
+        _ scannedApps: [AppRecord],
+        with cachedApps: [AppRecord]
+    ) -> [AppRecord] {
+        let cachedByPath = Dictionary(
+            cachedApps.map { ($0.path.standardizedFileURL.path, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        return scannedApps.map { app in
+            guard let cached = cachedByPath[app.path.standardizedFileURL.path] else {
+                return app
+            }
+            var merged = app
+            merged.updateStatus = cached.updateStatus
+            merged.updateURL = cached.updateURL
+            merged.updateURLIsDirectDownload = cached.updateURLIsDirectDownload
+            merged.updatePackageSHA256 = cached.updatePackageSHA256
+            return merged
         }
     }
 
@@ -1068,23 +1315,30 @@ private let defaultDownloadData: @Sendable (
     try await streamDownloadData(from: url, reportProgress: reportProgress)
 }
 
-private func streamDownloadData(
+private let downloadRetryLimit = 3
+
+func streamDownloadData(
     from url: URL,
+    partialBaseDirectory: URL = partialDownloadsBaseDirectory,
     reportProgress: @escaping @MainActor (DownloadProgress) async -> Void
 ) async throws -> Data {
     do {
-        if let totalBytes = try await rangeDownloadSize(for: url) {
+        if let info = try await downloadRangeInfo(for: url), info.totalBytes > 0, info.acceptsRanges {
             do {
                 return try await multipartDownloadData(
                     from: url,
-                    totalBytes: totalBytes,
+                    info: info,
+                    partialBaseDirectory: partialBaseDirectory,
                     partCount: 5,
                     reportProgress: reportProgress
                 )
             } catch where isDownloadCancellation(error) {
                 throw error
+            } catch where isRangeRejection(error) {
+                // 服务器实际不支持 Range 时清理临时分片，改用单线程。
             } catch {
-                await reportProgress(DownloadProgress(bytesReceived: 0, totalBytes: totalBytes))
+                // 网络错误保留已下载分片，重试或重启 App 后按偏移续传。
+                throw error
             }
         }
     } catch where isDownloadCancellation(error) {
@@ -1094,6 +1348,18 @@ private func streamDownloadData(
     }
 
     return try await singleDownloadData(from: url, reportProgress: reportProgress)
+}
+
+private func isRangeRejection(_ error: Error) -> Bool {
+    guard let error = error as? MultipartDownloadError else {
+        return false
+    }
+    switch error {
+    case .rangeNotSupported, .incorrectContentRange:
+        return true
+    default:
+        return false
+    }
 }
 
 private enum DownloadedPackageError: LocalizedError {
@@ -1117,6 +1383,19 @@ struct DownloadByteRange: Equatable, Sendable {
     }
 }
 
+extension DownloadByteRange {
+    /// 已下载部分之后的剩余区间；nil 表示该分片已经完整。
+    func remaining(afterDownloaded downloadedBytes: Int64) -> DownloadByteRange? {
+        guard downloadedBytes > 0 else {
+            return self
+        }
+        guard downloadedBytes < length else {
+            return downloadedBytes == length ? nil : self
+        }
+        return DownloadByteRange(lowerBound: lowerBound + downloadedBytes, upperBound: upperBound)
+    }
+}
+
 func multipartByteRanges(totalBytes: Int64, partCount: Int) -> [DownloadByteRange] {
     guard totalBytes > 0, partCount > 0 else {
         return []
@@ -1130,26 +1409,236 @@ func multipartByteRanges(totalBytes: Int64, partCount: Int) -> [DownloadByteRang
     }
 }
 
-private func rangeDownloadSize(for url: URL) async throws -> Int64? {
+private struct DownloadRangeInfo {
+    let totalBytes: Int64
+    let acceptsRanges: Bool
+    let etag: String?
+    let lastModified: String?
+}
+
+private func downloadRangeInfo(for url: URL) async throws -> DownloadRangeInfo? {
     var request = URLRequest(url: url)
     request.httpMethod = "HEAD"
     request.timeoutInterval = 20
     let (_, response) = try await URLSession.shared.data(for: request)
     guard let httpResponse = response as? HTTPURLResponse,
-          (200...299).contains(httpResponse.statusCode),
-          httpResponse.value(forHTTPHeaderField: "Accept-Ranges")?.lowercased().contains("bytes") == true,
-          response.expectedContentLength > 0 else {
+          (200...299).contains(httpResponse.statusCode) else {
         return nil
     }
-    return response.expectedContentLength
+    return DownloadRangeInfo(
+        totalBytes: response.expectedContentLength,
+        acceptsRanges: httpResponse.value(forHTTPHeaderField: "Accept-Ranges")?
+            .lowercased()
+            .contains("bytes") == true,
+        etag: httpResponse.value(forHTTPHeaderField: "ETag"),
+        lastModified: httpResponse.value(forHTTPHeaderField: "Last-Modified")
+    )
+}
+
+private struct DownloadPartialMetadata: Codable, Equatable, Sendable {
+    let url: String
+    let totalBytes: Int64
+    let etag: String?
+    let lastModified: String?
+}
+
+private enum DownloadPartialStoreError: LocalizedError {
+    case incompleteParts
+
+    var errorDescription: String? {
+        "已下载的分片不完整"
+    }
+}
+
+/// 每个分片一个独立临时文件，重启后可按文件长度续传。
+struct DownloadPartialStore: @unchecked Sendable {
+    let directoryURL: URL
+    private let partialMetadata: DownloadPartialMetadata
+    private let fileManager: FileManager
+
+    init(
+        baseDirectory: URL,
+        url: URL,
+        totalBytes: Int64,
+        etag: String?,
+        lastModified: String?,
+        fileManager: FileManager
+    ) {
+        let key = Self.directoryKey(for: url)
+        directoryURL = baseDirectory.appendingPathComponent(key, isDirectory: true)
+        partialMetadata = DownloadPartialMetadata(
+            url: url.absoluteString,
+            totalBytes: totalBytes,
+            etag: etag,
+            lastModified: lastModified
+        )
+        self.fileManager = fileManager
+    }
+
+    static func directoryKey(for url: URL) -> String {
+        let digest = SHA256.hash(data: Data(url.absoluteString.utf8))
+        return digest.prefix(12).map { String(format: "%02x", $0) }.joined()
+    }
+
+    func prepare() throws {
+        try fileManager.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+        if loadMetadata() != partialMetadata {
+            removeParts()
+        }
+        try saveMetadata()
+    }
+
+    func partURL(index: Int) -> URL {
+        directoryURL.appendingPathComponent("part-\(index)", isDirectory: false)
+    }
+
+    func partLength(index: Int) -> Int64 {
+        let attributes = try? fileManager.attributesOfItem(atPath: partURL(index: index).path)
+        return (attributes?[.size] as? NSNumber)?.int64Value ?? 0
+    }
+
+    func existingBytes(partCount: Int) -> Int64 {
+        (0..<partCount).reduce(0) { $0 + partLength(index: $1) }
+    }
+
+    func append(_ data: Data, toPart index: Int) throws {
+        let writer = try makeWriter(index: index)
+        do {
+            guard writer.append(data) else {
+                throw DownloadPartialStoreError.incompleteParts
+            }
+            try writer.close()
+        } catch {
+            try? writer.close()
+            throw error
+        }
+    }
+
+    func makeWriter(index: Int) throws -> DownloadPartWriter {
+        try DownloadPartWriter(url: partURL(index: index), fileManager: fileManager)
+    }
+
+    func mergedData(partCount: Int, expectedTotalBytes: Int64) throws -> Data {
+        var data = Data()
+        data.reserveCapacity(Int(expectedTotalBytes))
+        for index in 0..<partCount {
+            let partURL = partURL(index: index)
+            guard fileManager.fileExists(atPath: partURL.path) else {
+                throw DownloadPartialStoreError.incompleteParts
+            }
+            data.append(try Data(contentsOf: partURL, options: .mappedIfSafe))
+        }
+        guard Int64(data.count) == expectedTotalBytes else {
+            throw DownloadPartialStoreError.incompleteParts
+        }
+        return data
+    }
+
+    func removeAll() {
+        try? fileManager.removeItem(at: directoryURL)
+    }
+
+    private var metadataURL: URL {
+        directoryURL.appendingPathComponent("metadata.json", isDirectory: false)
+    }
+
+    private func loadMetadata() -> DownloadPartialMetadata? {
+        guard let data = try? Data(contentsOf: metadataURL) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(DownloadPartialMetadata.self, from: data)
+    }
+
+    private func saveMetadata() throws {
+        try JSONEncoder().encode(partialMetadata).write(to: metadataURL, options: .atomic)
+    }
+
+    private func removeParts() {
+        for url in (try? fileManager.contentsOfDirectory(
+            at: directoryURL,
+            includingPropertiesForKeys: nil
+        )) ?? [] where url.lastPathComponent != metadataURL.lastPathComponent {
+            try? fileManager.removeItem(at: url)
+        }
+    }
+}
+
+final class DownloadPartWriter: @unchecked Sendable {
+    private let url: URL
+    private let fileManager: FileManager
+    private let lock = NSLock()
+    private var handle: FileHandle?
+    private var writeError: Error?
+    private var isClosed = false
+    private(set) var bytesWritten: Int64 = 0
+
+    init(url: URL, fileManager: FileManager) throws {
+        self.url = url
+        self.fileManager = fileManager
+        if !fileManager.fileExists(atPath: url.path) {
+            try Data().write(to: url)
+        }
+        let handle = try FileHandle(forWritingTo: url)
+        bytesWritten = Int64(try handle.seekToEnd())
+        self.handle = handle
+    }
+
+    @discardableResult
+    func append(_ data: Data) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !isClosed, writeError == nil, let handle else {
+            return false
+        }
+        do {
+            try handle.write(contentsOf: data)
+            bytesWritten += Int64(data.count)
+            return true
+        } catch {
+            writeError = error
+            return false
+        }
+    }
+
+    func truncate() throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try handle?.truncate(atOffset: 0)
+        bytesWritten = 0
+    }
+
+    func close() throws {
+        lock.lock()
+        let handle = self.handle
+        self.handle = nil
+        isClosed = true
+        let writeError = self.writeError
+        lock.unlock()
+
+        try? handle?.synchronize()
+        try handle?.close()
+        if let writeError {
+            throw writeError
+        }
+    }
+}
+
+private var partialDownloadsBaseDirectory: URL {
+    let downloadsURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+        ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Downloads", isDirectory: true)
+    return downloadsURL
+        .appendingPathComponent("AppMan", isDirectory: true)
+        .appendingPathComponent(".partial", isDirectory: true)
 }
 
 private func multipartDownloadData(
     from url: URL,
-    totalBytes: Int64,
+    info: DownloadRangeInfo,
+    partialBaseDirectory: URL,
     partCount: Int,
     reportProgress: @escaping @MainActor (DownloadProgress) async -> Void
 ) async throws -> Data {
+    let totalBytes = info.totalBytes
     guard totalBytes <= Int64(Int.max) else {
         throw MultipartDownloadError.fileTooLarge
     }
@@ -1159,35 +1648,38 @@ private func multipartDownloadData(
         return try await singleDownloadData(from: url, reportProgress: reportProgress)
     }
 
-    let progress = MultipartDownloadProgress(totalBytes: totalBytes, reportProgress: reportProgress)
-    let buffer = NSMutableData(length: Int(totalBytes))!
+    let store = DownloadPartialStore(
+        baseDirectory: partialBaseDirectory,
+        url: url,
+        totalBytes: totalBytes,
+        etag: info.etag,
+        lastModified: info.lastModified,
+        fileManager: .default
+    )
+    try store.prepare()
+
+    let initialBytes = ranges.enumerated().reduce(Int64(0)) { total, entry in
+        let downloaded = store.partLength(index: entry.offset)
+        return total + (downloaded > entry.element.length ? 0 : downloaded)
+    }
+    let progress = MultipartDownloadProgress(
+        totalBytes: totalBytes,
+        initialBytes: initialBytes,
+        reportProgress: reportProgress
+    )
 
     do {
         try await withThrowingTaskGroup(of: Void.self) { group in
-            for range in ranges {
+            for (index, range) in ranges.enumerated() {
                 group.addTask {
-                    var request = URLRequest(url: url)
-                    request.setValue(range.headerValue, forHTTPHeaderField: "Range")
-                    let receiver = MultipartPartReceiver(
+                    try await downloadPart(
+                        index: index,
                         range: range,
-                        buffer: buffer,
+                        url: url,
+                        totalBytes: totalBytes,
+                        store: store,
                         progress: progress
                     )
-                    let response = try await collectDownloadData(
-                        request: request,
-                        collectsData: false,
-                        validateResponse: { response in
-                            try validateRangeResponseHeader(
-                                response,
-                                expectedRange: range,
-                                totalBytes: totalBytes
-                            )
-                        }
-                    ) { chunk in
-                        receiver.receive(chunk)
-                    }
-                    try validateRangeResponseBody(response, expectedRange: range)
-                    try receiver.validateCompletedLength()
                 }
             }
 
@@ -1195,12 +1687,115 @@ private func multipartDownloadData(
         }
     } catch {
         progress.stop()
+        if isRangeRejection(error) {
+            store.removeAll()
+        }
         throw error
     }
 
     progress.stop()
+    let data: Data
+    do {
+        data = try store.mergedData(partCount: ranges.count, expectedTotalBytes: totalBytes)
+    } catch {
+        throw MultipartDownloadError.incorrectPartLength
+    }
+    store.removeAll()
     await reportProgress(DownloadProgress(bytesReceived: totalBytes, totalBytes: totalBytes))
-    return Data(referencing: buffer)
+    return data
+}
+
+private func downloadPart(
+    index: Int,
+    range: DownloadByteRange,
+    url: URL,
+    totalBytes: Int64,
+    store: DownloadPartialStore,
+    progress: MultipartDownloadProgress
+) async throws {
+    var attempt = 0
+    while true {
+        try Task.checkCancellation()
+
+        let downloadedBytes = store.partLength(index: index)
+        if downloadedBytes > range.length {
+            let writer = try store.makeWriter(index: index)
+            do {
+                try writer.truncate()
+                try writer.close()
+            } catch {
+                try? writer.close()
+                throw error
+            }
+            continue
+        }
+        guard let remainingRange = range.remaining(afterDownloaded: downloadedBytes) else {
+            return
+        }
+
+        do {
+            try await downloadPartAttempt(
+                index: index,
+                range: remainingRange,
+                url: url,
+                totalBytes: totalBytes,
+                store: store,
+                progress: progress
+            )
+            guard store.partLength(index: index) == range.length else {
+                throw MultipartDownloadError.incorrectPartLength
+            }
+            return
+        } catch where isDownloadCancellation(error) {
+            throw error
+        } catch where isRangeRejection(error) {
+            throw error
+        } catch {
+            attempt += 1
+            guard attempt <= downloadRetryLimit else {
+                throw error
+            }
+            try await Task.sleep(nanoseconds: UInt64(1 << (attempt - 1)) * 1_000_000_000)
+        }
+    }
+}
+
+private func downloadPartAttempt(
+    index: Int,
+    range: DownloadByteRange,
+    url: URL,
+    totalBytes: Int64,
+    store: DownloadPartialStore,
+    progress: MultipartDownloadProgress
+) async throws {
+    var request = URLRequest(url: url)
+    request.setValue(range.headerValue, forHTTPHeaderField: "Range")
+    request.timeoutInterval = 60
+
+    let writer = try store.makeWriter(index: index)
+    let response: CollectedDownloadData
+    do {
+        response = try await collectDownloadData(
+            request: request,
+            collectsData: false,
+            validateResponse: { response in
+                try validateRangeResponseHeader(
+                    response,
+                    expectedRange: range,
+                    totalBytes: totalBytes
+                )
+            }
+        ) { chunk in
+            if writer.append(chunk) {
+                progress.add(Int64(chunk.count))
+            }
+        }
+        try writer.close()
+    } catch {
+        try? writer.close()
+        throw error
+    }
+    try validateRangeResponseBody(response, expectedRange: range)
 }
 
 private func singleDownloadData(
@@ -1305,7 +1900,16 @@ private final class StreamingDataDownload: NSObject, URLSessionDataDelegate, @un
         try await withCheckedThrowingContinuation { continuation in
             let delegateQueue = OperationQueue()
             delegateQueue.maxConcurrentOperationCount = 1
-            let session = URLSession(configuration: .default, delegate: self, delegateQueue: delegateQueue)
+            let configuration = URLSessionConfiguration.default
+            configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+            configuration.timeoutIntervalForRequest = 60
+            configuration.timeoutIntervalForResource = 3600
+            configuration.waitsForConnectivity = true
+            let session = URLSession(
+                configuration: configuration,
+                delegate: self,
+                delegateQueue: delegateQueue
+            )
             let task = session.dataTask(with: request)
 
             lock.lock()
@@ -1397,72 +2001,23 @@ private final class StreamingDataDownload: NSObject, URLSessionDataDelegate, @un
     }
 }
 
-private final class MultipartPartReceiver: @unchecked Sendable {
-    private let range: DownloadByteRange
-    private let buffer: NSMutableData
-    private let progress: MultipartDownloadProgress
-    private let lock = NSLock()
-    private var bytesReceived: Int64 = 0
-
-    init(
-        range: DownloadByteRange,
-        buffer: NSMutableData,
-        progress: MultipartDownloadProgress
-    ) {
-        self.range = range
-        self.buffer = buffer
-        self.progress = progress
-    }
-
-    func receive(_ chunk: Data) {
-        lock.lock()
-        guard bytesReceived + Int64(chunk.count) <= range.length else {
-            bytesReceived += Int64(chunk.count)
-            lock.unlock()
-            return
-        }
-        let writeOffset = range.lowerBound + bytesReceived
-        bytesReceived += Int64(chunk.count)
-        lock.unlock()
-
-        chunk.withUnsafeBytes { bytes in
-            guard let baseAddress = bytes.baseAddress else {
-                return
-            }
-            objc_sync_enter(buffer)
-            buffer.replaceBytes(
-                in: NSRange(location: Int(writeOffset), length: chunk.count),
-                withBytes: baseAddress
-            )
-            objc_sync_exit(buffer)
-        }
-        progress.add(Int64(chunk.count))
-    }
-
-    func validateCompletedLength() throws {
-        lock.lock()
-        let completedBytes = bytesReceived
-        lock.unlock()
-        guard completedBytes == range.length else {
-            throw MultipartDownloadError.incorrectPartLength
-        }
-    }
-}
-
 private final class MultipartDownloadProgress: @unchecked Sendable {
     private let totalBytes: Int64
     private let reportProgress: @MainActor (DownloadProgress) async -> Void
     private let lock = NSLock()
-    private var bytesReceived: Int64 = 0
-    private var lastReportedBytes: Int64 = 0
+    private var bytesReceived: Int64
+    private var lastReportedBytes: Int64
     private var isActive = true
 
     init(
         totalBytes: Int64,
+        initialBytes: Int64 = 0,
         reportProgress: @escaping @MainActor (DownloadProgress) async -> Void
     ) {
         self.totalBytes = totalBytes
         self.reportProgress = reportProgress
+        bytesReceived = initialBytes
+        lastReportedBytes = initialBytes
     }
 
     func add(_ count: Int64) {

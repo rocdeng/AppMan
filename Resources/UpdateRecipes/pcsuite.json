@@ -1,13 +1,20 @@
 {
+  "schemaVersion": 2,
   "id": "com.vivo.pcsuite",
   "name": "pcsuite",
-  "recipePrompt": "这个规则用于识别 vivo 互传 pcsuite。App 内 app.asar 写死的升级接口是 https://pcsuite-api.vivo.com/version/upgrade/detail/mac/arm64（及各海外站点），但 GET 会返回 404，需要客户端带参数/POST 才有响应，recipe 抓不到。另一个可用线索是 https://pcsuite-api.vivo.com/version/download/mac/full，它 302 跳到 pcsuite_setup_v7.0.5-cn_<ts>.pkg，文件名里带版本——但 recipe 的 checks 会把整个 pkg 下载下来，不能这么用（这种「HEAD 跟随重定向取版本」只适用于自定义更新源里的 RedirectDownloadUpdateDetector）。因此当前不抽取版本。",
+  "revision": 1,
+  "baseRevision": null,
+  "notes": "这个规则用于识别 vivo 互传 pcsuite。App 内 app.asar 写死的升级接口是 https://pcsuite-api.vivo.com/version/upgrade/detail/mac/arm64（及各海外站点），但 GET 会返回 404，需要客户端带参数/POST 才有响应，recipe 抓不到。另一个可用线索是 https://pcsuite-api.vivo.com/version/download/mac/full，它 302 跳到 pcsuite_setup_v7.0.5-cn_<ts>.pkg，文件名里带版本——但 recipe 的 checks 会把整个 pkg 下载下来，不能这么用（这种「HEAD 跟随重定向取版本」只适用于自定义更新源里的 RedirectDownloadUpdateDetector）。因此当前不抽取版本。",
   "match": {
     "bundleIdentifier": "com.vivo.pcsuite",
-    "appName": "pcsuite",
-    "officialHost": "vivo.com"
+    "appName": null,
+    "teamIdentifier": null
   },
-  "checks": [],
-  "updatePageURL": "https://pcsuite.vivo.com.cn/",
-  "download": null
+  "installedVersion": null,
+  "source": {
+    "type": "none",
+    "reason": "noPublicChannel"
+  },
+  "packageURL": null,
+  "updatePageURL": "https://pcsuite.vivo.com.cn/"
 }
