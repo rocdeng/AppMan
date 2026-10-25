@@ -1,0 +1,23 @@
+{
+    "schemaVersion": 2,
+    "id": "com.deepseek.dsh",
+    "name": "DeepSeek Harness",
+    "revision": 1,
+    "baseRevision": null,
+    "notes": "预览版在 GitHub releases 打 dsh-vX.Y.Z-rc.N 标签，桌面安装包固定使用 download.deepseek.com 的 latest dmg（仅提供 Apple Silicon 版本）。版本从 GitHub releases 取。",
+    "match": {
+        "bundleIdentifier": "com.deepseek.dsh",
+        "appName": null,
+        "teamIdentifier": null
+    },
+    "installedVersion": null,
+    "source": {
+        "type": "json",
+        "url": "https://api.github.com/repos/deepseek-ai/deepseek-harness/releases?per_page=1",
+        "version": "[0].tag_name",
+        "versionPattern": "dsh-v([0-9][0-9A-Za-z.+-]*)",
+        "download": "https://download.deepseek.com/desktop/dsh-latest-macos-arm64.dmg"
+    },
+    "packageURL": null,
+    "updatePageURL": "https://deepseek.com/harness/"
+}

@@ -1,0 +1,25 @@
+{
+    "schemaVersion": 2,
+    "id": "io.ganeshrvel.openmtp",
+    "name": "OpenMTP",
+    "revision": 1,
+    "baseRevision": null,
+    "notes": "官方发布在 GitHub ganeshrvel/openmtp releases，asset 按架构区分 mac-arm64 与 mac-x64 dmg。",
+    "match": {
+        "bundleIdentifier": "io.ganeshrvel.openmtp",
+        "appName": null,
+        "teamIdentifier": null
+    },
+    "installedVersion": null,
+    "source": {
+        "type": "githubRelease",
+        "repo": "ganeshrvel/openmtp",
+        "tagPattern": null,
+        "asset": {
+            "arm64": "openmtp-[0-9.]+-mac-arm64\\.dmg$",
+            "x86_64": "openmtp-[0-9.]+-mac-x64\\.dmg$"
+        }
+    },
+    "packageURL": null,
+    "updatePageURL": "https://github.com/ganeshrvel/openmtp/releases/latest"
+}

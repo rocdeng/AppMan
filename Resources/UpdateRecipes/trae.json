@@ -1,0 +1,23 @@
+{
+    "schemaVersion": 2,
+    "id": "com.trae.app",
+    "name": "Trae",
+    "revision": 1,
+    "baseRevision": null,
+    "notes": "官网下载页调用 icube 版本接口，返回各区域/架构的最新版本和 dmg 地址。macOS 取 darwin 下 arch=apple 的条目，版本字段是应用版本号。",
+    "match": {
+        "bundleIdentifier": "com.trae.app",
+        "appName": null,
+        "teamIdentifier": null
+    },
+    "installedVersion": null,
+    "source": {
+        "type": "json",
+        "url": "https://icube-normal.traeapi.us/icube/api/v1/native/version/trae/latest",
+        "version": "data.manifest.darwin.versions[arch=apple].version",
+        "versionPattern": null,
+        "download": "data.manifest.darwin.versions[arch=apple].url"
+    },
+    "packageURL": null,
+    "updatePageURL": "https://www.trae.ai/download"
+}

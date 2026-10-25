@@ -1,0 +1,25 @@
+{
+    "schemaVersion": 2,
+    "id": "com.yetone.magpie",
+    "name": "magpie",
+    "revision": 1,
+    "baseRevision": null,
+    "notes": "官方发布在 GitHub yetone/magpie releases，asset 按架构区分 darwin-arm64 与 darwin-amd64 dmg。",
+    "match": {
+        "bundleIdentifier": "com.yetone.magpie",
+        "appName": null,
+        "teamIdentifier": null
+    },
+    "installedVersion": null,
+    "source": {
+        "type": "githubRelease",
+        "repo": "yetone/magpie",
+        "tagPattern": null,
+        "asset": {
+            "arm64": "magpie-darwin-arm64\\.dmg$",
+            "x86_64": "magpie-darwin-amd64\\.dmg$"
+        }
+    },
+    "packageURL": null,
+    "updatePageURL": "https://github.com/yetone/magpie/releases/latest"
+}

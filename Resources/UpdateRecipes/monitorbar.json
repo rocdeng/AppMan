@@ -1,0 +1,22 @@
+{
+    "schemaVersion": 2,
+    "id": "io.github.binaryify.MonitorBar",
+    "name": "MonitorBar",
+    "revision": 1,
+    "baseRevision": null,
+    "notes": "官方发布在 GitHub binaryify/MonitorBar releases，macOS 使用 universal dmg。",
+    "match": {
+        "bundleIdentifier": "io.github.binaryify.MonitorBar",
+        "appName": null,
+        "teamIdentifier": null
+    },
+    "installedVersion": null,
+    "source": {
+        "type": "githubRelease",
+        "repo": "binaryify/MonitorBar",
+        "tagPattern": null,
+        "asset": "MonitorBar-[0-9.]+-macos-universal\\.dmg$"
+    },
+    "packageURL": null,
+    "updatePageURL": "https://github.com/binaryify/MonitorBar/releases/latest"
+}

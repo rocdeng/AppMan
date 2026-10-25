@@ -1,0 +1,36 @@
+{
+    "schemaVersion": 2,
+    "id": "com.yuzu-emu.yuzu",
+    "name": "Eden",
+    "revision": 1,
+    "baseRevision": null,
+    "notes": "Eden 官方发布在自建 Gitea（git.eden-emu.dev），releases 页面列出各版本的 Eden-macOS-vX.Y.Z.dmg，取版本号最大的一项。",
+    "match": {
+        "bundleIdentifier": "com.yuzu-emu.yuzu",
+        "appName": null,
+        "teamIdentifier": null
+    },
+    "installedVersion": null,
+    "source": {
+        "type": "html",
+        "checks": [
+            {
+                "url": "https://git.eden-emu.dev/eden-emu/eden/releases",
+                "pattern": {
+                    "arm64": "Eden-macOS-v([0-9][0-9A-Za-z.+-]*)\\.dmg",
+                    "x86_64": "Eden-macOS-v([0-9][0-9A-Za-z.+-]*)\\.dmg"
+                }
+            }
+        ],
+        "select": "max",
+        "download": {
+            "url": null,
+            "pattern": {
+                "arm64": "(https://stable\\.eden-emu\\.dev/v[0-9][0-9A-Za-z.+-]*/Eden-macOS-v[0-9][0-9A-Za-z.+-]*\\.dmg)",
+                "x86_64": "(https://stable\\.eden-emu\\.dev/v[0-9][0-9A-Za-z.+-]*/Eden-macOS-v[0-9][0-9A-Za-z.+-]*\\.dmg)"
+            }
+        }
+    },
+    "packageURL": null,
+    "updatePageURL": "https://git.eden-emu.dev/eden-emu/eden/releases"
+}
