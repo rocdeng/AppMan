@@ -96,6 +96,9 @@ final class UpdateRecipeCoverageTests: XCTestCase {
             "com.autodesk.dls.streamer.scriptapp.Remove-Autodesk-Fusion",
             "dev.kdrag0n.MacVirt",
             "com.netease.uuremote",
+            "org.blenderfoundation.blender",
+            "com.deepseek.dsh",
+            "com.trae.app",
         ]
 
         let missingSources = expectedPublicRecipeIDs.filter { id in
@@ -106,6 +109,65 @@ final class UpdateRecipeCoverageTests: XCTestCase {
         }
 
         XCTAssertEqual(missingSources, [])
+    }
+
+    func testBundledBlenderRecipeBuildsDownloadLinkOnOfficialHost() throws {
+        let recipe = try bundledRecipe(id: "org.blenderfoundation.blender")
+        let pageURL = "https://www.blender.org/download/"
+        let html = """
+        <a href="https://www.blender.org/download/release/Blender5.2/blender-5.2.3-macos-arm64.dmg">Download</a>
+        """
+        let runner = UpdateRecipeRunner(
+            fetchData: { url in
+                guard url.absoluteString == pageURL else { throw URLError(.badURL) }
+                return Data(html.utf8)
+            },
+            architecture: .appleSilicon
+        )
+
+        let release = try runner.latestRelease(
+            using: recipe,
+            for: makeApp(name: "Blender", bundleIdentifier: "org.blenderfoundation.blender")
+        )
+
+        XCTAssertEqual(release?.latestVersion, "5.2.3")
+        // www.blender.org 的链接是 HTML 中转页，下载地址必须指向真实的 dmg 主机。
+        XCTAssertEqual(
+            release?.packageURL,
+            URL(string: "https://download.blender.org/release/Blender5.2/blender-5.2.3-macos-arm64.dmg")
+        )
+    }
+
+    func testBundledDeepSeekHarnessRecipeReadsLatestReleaseTag() throws {
+        let recipe = try bundledRecipe(id: "com.deepseek.dsh")
+        let api = "https://api.github.com/repos/deepseek-ai/deepseek-harness/releases?per_page=1"
+        let json = #"[{"tag_name":"dsh-v0.2.2-rc.1","prerelease":true}]"#
+        let runner = UpdateRecipeRunner(
+            fetchData: { url in
+                guard url.absoluteString == api else { throw URLError(.badURL) }
+                return Data(json.utf8)
+            },
+            architecture: .appleSilicon
+        )
+
+        let release = try runner.latestRelease(
+            using: recipe,
+            for: makeApp(name: "DeepSeek Harness", bundleIdentifier: "com.deepseek.dsh")
+        )
+
+        XCTAssertEqual(release?.latestVersion, "0.2.2-rc.1")
+        XCTAssertEqual(
+            release?.packageURL,
+            URL(string: "https://download.deepseek.com/desktop/dsh-latest-macos-arm64.dmg")
+        )
+    }
+
+    private func bundledRecipe(id: String) throws -> UpdateRecipe {
+        let recipes = try FileUpdateRecipeStore(
+            builtInDirectoryURLs: [Self.bundledRecipeDirectory],
+            userDirectoryURL: temporaryRecipeDirectory()
+        ).load()
+        return try XCTUnwrap(recipes.first { $0.id == id })
     }
 
     private var scannedSelfInstalledApps: [AppRecord] {

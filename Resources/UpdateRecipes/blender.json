@@ -2,9 +2,9 @@
     "schemaVersion": 2,
     "id": "org.blenderfoundation.blender",
     "name": "Blender",
-    "revision": 1,
+    "revision": 2,
     "baseRevision": null,
-    "notes": "官网下载页包含带完整版本号的 macOS dmg 链接，按架构选择 arm64 或 x64。",
+    "notes": "官网下载页给出带完整版本号的 macOS dmg 链接，但 www.blender.org 下的链接是 HTML 中转页，实际安装包在官方 download.blender.org。5.x 系列的目录名是 Blender<主.次版本>，用 packageURL 模板拼出直链。当前版本只发布 Apple Silicon（macos-arm64）安装包，没有 Intel 版本，因此只为 arm64 配置。",
     "match": {
         "bundleIdentifier": "org.blenderfoundation.blender",
         "appName": null,
@@ -17,20 +17,15 @@
             {
                 "url": "https://www.blender.org/download/",
                 "pattern": {
-                    "arm64": "https://www\\.blender\\.org/download/release/Blender[0-9.]+/blender-([0-9.]+)-macos-arm64\\.dmg",
-                    "x86_64": "https://www\\.blender\\.org/download/release/Blender[0-9.]+/blender-([0-9.]+)-macos-x64\\.dmg"
+                    "arm64": "https://www\\.blender\\.org/download/release/Blender[0-9.]+/blender-([0-9.]+)-macos-arm64\\.dmg"
                 }
             }
         ],
         "select": "first",
-        "download": {
-            "url": null,
-            "pattern": {
-                "arm64": "(https://www\\.blender\\.org/download/release/Blender[0-9.]+/blender-[0-9.]+-macos-arm64\\.dmg)",
-                "x86_64": "(https://www\\.blender\\.org/download/release/Blender[0-9.]+/blender-[0-9.]+-macos-x64\\.dmg)"
-            }
-        }
+        "download": null
     },
-    "packageURL": null,
+    "packageURL": {
+        "arm64": "https://download.blender.org/release/Blender5.2/blender-{version}-macos-arm64.dmg"
+    },
     "updatePageURL": "https://www.blender.org/download/"
 }

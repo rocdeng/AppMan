@@ -2,9 +2,9 @@
     "schemaVersion": 2,
     "id": "com.deepseek.dsh",
     "name": "DeepSeek Harness",
-    "revision": 1,
+    "revision": 2,
     "baseRevision": null,
-    "notes": "预览版在 GitHub releases 打 dsh-vX.Y.Z-rc.N 标签，桌面安装包固定使用 download.deepseek.com 的 latest dmg（仅提供 Apple Silicon 版本）。版本从 GitHub releases 取。",
+    "notes": "预览版在 GitHub deepseek-ai/deepseek-harness releases 里打 dsh-vX.Y.Z-rc.N / alpha 标签，版本从最新一条 release 的 tag 取。桌面安装包固定为 download.deepseek.com 的 latest dmg（官方只提供 Apple Silicon 版本），因此用顶层 packageURL 给出固定地址；json 来源的 download 字段是 JSON 路径，不能写 URL。",
     "match": {
         "bundleIdentifier": "com.deepseek.dsh",
         "appName": null,
@@ -16,8 +16,10 @@
         "url": "https://api.github.com/repos/deepseek-ai/deepseek-harness/releases?per_page=1",
         "version": "[0].tag_name",
         "versionPattern": "dsh-v([0-9][0-9A-Za-z.+-]*)",
-        "download": "https://download.deepseek.com/desktop/dsh-latest-macos-arm64.dmg"
+        "download": null
     },
-    "packageURL": null,
+    "packageURL": {
+        "arm64": "https://download.deepseek.com/desktop/dsh-latest-macos-arm64.dmg"
+    },
     "updatePageURL": "https://deepseek.com/harness/"
 }
