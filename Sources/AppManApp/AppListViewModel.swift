@@ -137,7 +137,8 @@ final class AppListViewModel: ObservableObject {
     @Published private(set) var statusMessage: String?
     @Published var uninstallWarningMessage: String?
     @Published private(set) var ignoredApps: [IgnoredAppRecord] = []
-    @Published var automaticallyChecksUpdatesOnLaunch = false
+    @Published private(set) var autoScanIntervalDays = AppPreferences.defaultAutoScanIntervalDays
+    private var lastFullScanAt: Date?
     @Published var tinyFishAPIKey = ""
     @Published var errorMessage: String?
     @Published var recipeValidationNotice: String?
@@ -183,6 +184,8 @@ final class AppListViewModel: ObservableObject {
     private var pendingUpdates: [PendingUpdate] = []
     private var activeUpdateApp: AppRecord?
     private var updateWorkerTask: Task<Void, Never>?
+    private var currentUpdateItemTask: Task<Bool, Never>?
+    private var isCancellingAllUpdates = false
     private var updateBatchCompleted = 0
     private var updateBatchTotal = 0
     private var updateFailures: [String] = []
@@ -245,7 +248,8 @@ final class AppListViewModel: ObservableObject {
         pendingRecipeLoadNotice = Self.prepareRecipes(store: recipeStore, maintenance: recipeMaintenance)
         ignoredApps = (try? ignoreListStore.load()) ?? []
         let preferences = (try? preferencesStore.load()) ?? AppPreferences()
-        automaticallyChecksUpdatesOnLaunch = preferences.automaticallyChecksUpdatesOnLaunch
+        autoScanIntervalDays = preferences.autoScanIntervalDays
+        lastFullScanAt = preferences.lastFullScanAt
         tinyFishAPIKey = preferences.tinyFishAPIKey
         let loadedCachedApps = (try? appCache.load()) ?? []
         let cachedApps = Self.pruneExistingApps(loadedCachedApps, fileManager: fileManager)
@@ -464,6 +468,9 @@ final class AppListViewModel: ObservableObject {
             }.value
 
             apps = updatedApps
+            if appPaths == nil {
+                recordFullScanCompleted()
+            }
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -512,9 +519,27 @@ final class AppListViewModel: ObservableObject {
         }
     }
 
-    func setAutomaticallyChecksUpdatesOnLaunch(_ value: Bool) {
-        automaticallyChecksUpdatesOnLaunch = value
+    func setAutoScanIntervalDays(_ value: Int) {
+        autoScanIntervalDays = max(0, value)
         savePreferences()
+    }
+
+    /// 启动时调用：到期则重新扫描软件列表并检查全部更新；没有缓存时先扫描，
+    /// 并且（在没有关闭自动检查的前提下）立即检查，避免列表全是「未检查」。
+    func runLaunchRefreshIfNeeded(now: Date = Date()) async {
+        let preferences = currentPreferences
+        guard hasCachedApps else {
+            await scan()
+            if preferences.autoScanIntervalDays > 0 {
+                await checkUpdates()
+            }
+            return
+        }
+        guard preferences.isAutoScanDue(now: now) else {
+            return
+        }
+        await scan()
+        await checkUpdates()
     }
 
     func setTinyFishAPIKey(_ value: String) {
@@ -522,12 +547,22 @@ final class AppListViewModel: ObservableObject {
         savePreferences()
     }
 
+    private var currentPreferences: AppPreferences {
+        AppPreferences(
+            autoScanIntervalDays: autoScanIntervalDays,
+            lastFullScanAt: lastFullScanAt,
+            tinyFishAPIKey: tinyFishAPIKey
+        )
+    }
+
+    private func recordFullScanCompleted(at date: Date = Date()) {
+        lastFullScanAt = date
+        savePreferences()
+    }
+
     private func savePreferences() {
         do {
-            try preferencesStore.save(AppPreferences(
-                automaticallyChecksUpdatesOnLaunch: automaticallyChecksUpdatesOnLaunch,
-                tinyFishAPIKey: tinyFishAPIKey
-            ))
+            try preferencesStore.save(currentPreferences)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -670,14 +705,22 @@ final class AppListViewModel: ObservableObject {
         await worker?.value
     }
 
+    /// 只取消当前正在处理的任务，队列里的其余任务继续执行。
     func cancelUpdate() {
-        updateWorkerTask?.cancel()
+        currentUpdateItemTask?.cancel()
+    }
+
+    /// 取消当前任务并清空排队中的全部任务。
+    func cancelAllUpdates() {
         pendingUpdates.removeAll()
-        activeUpdateApp = nil
-        updateQueueSummary = nil
-        updatingAppName = nil
-        updatingAppPath = nil
         queuedApps = []
+        isCancellingAllUpdates = true
+        currentUpdateItemTask?.cancel()
+        updateWorkerTask?.cancel()
+        if updateWorkerTask == nil {
+            isCancellingAllUpdates = false
+            updateQueueSummary = nil
+        }
     }
 
     private func isQueuedOrActive(_ app: AppRecord) -> Bool {
@@ -746,14 +789,29 @@ final class AppListViewModel: ObservableObject {
 
             errorMessage = nil
             downloadFailurePrompt = nil
-            let didUpdate = await updateApp(
-                item.app,
-                openURL: item.openURL,
-                refreshAfterHomebrewUpdate: false
-            )
+            let itemTask = Task { @MainActor in
+                await self.updateApp(
+                    item.app,
+                    openURL: item.openURL,
+                    refreshAfterHomebrewUpdate: false
+                )
+            }
+            currentUpdateItemTask = itemTask
+            let didUpdate = await itemTask.value
+            let wasCancelled = itemTask.isCancelled
+            currentUpdateItemTask = nil
 
-            if Task.isCancelled {
+            if Task.isCancelled || isCancellingAllUpdates {
                 break
+            }
+
+            if wasCancelled {
+                // 只取消了当前任务：不计入失败，继续下一个。
+                updateBatchCompleted += 1
+                activeUpdateApp = nil
+                updatingAppName = nil
+                updatingAppPath = nil
+                continue
             }
 
             if case .homebrewCask = item.app.installSource, didUpdate {
@@ -774,11 +832,11 @@ final class AppListViewModel: ObservableObject {
             updatingAppPath = nil
         }
 
-        if Task.isCancelled {
+        if Task.isCancelled || isCancellingAllUpdates {
             pendingUpdates.removeAll()
         }
 
-        if !Task.isCancelled, !updateFailures.isEmpty {
+        if !Task.isCancelled, !isCancellingAllUpdates, !updateFailures.isEmpty {
             let failures = updateFailures
             errorMessage = "\(failures.count) 个应用未能完成更新：\n" + failures.joined(separator: "\n")
         }
@@ -789,6 +847,8 @@ final class AppListViewModel: ObservableObject {
         queuedApps = []
         activeUpdateApp = nil
         updateWorkerTask = nil
+        currentUpdateItemTask = nil
+        isCancellingAllUpdates = false
         updateBatchCompleted = 0
         updateBatchTotal = 0
         updateFailures = []

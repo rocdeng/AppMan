@@ -43,6 +43,7 @@ struct AppListView: View {
     @State private var appPendingUninstall: AppRecord?
     @State private var appPendingSelfUpdateURL: AppRecord?
     @State private var selectedIgnoredAppPath: URL?
+    @State private var isConfirmingCancel = false
 
     private var selectedApp: AppRecord? {
         guard let selectedAppID else {
@@ -189,9 +190,24 @@ struct AppListView: View {
                     queueSummary: viewModel.updateQueueSummary,
                     queuedApps: viewModel.queuedApps
                 ) {
-                    viewModel.cancelUpdate()
+                    if viewModel.queuedApps.isEmpty {
+                        viewModel.cancelUpdate()
+                    } else {
+                        isConfirmingCancel = true
+                    }
                 }
             }
+        }
+        .alert("取消下载", isPresented: $isConfirmingCancel) {
+            Button("取消当前") {
+                viewModel.cancelUpdate()
+            }
+            Button("取消所有", role: .destructive) {
+                viewModel.cancelAllUpdates()
+            }
+            Button("暂不取消", role: .cancel) {}
+        } message: {
+            Text("还有 \(viewModel.queuedApps.count) 个任务在排队。要只取消当前任务，还是取消全部？")
         }
         .alert(
             "操作失败",
@@ -345,20 +361,8 @@ struct AppListView: View {
             viewModel.presentPendingRecipeLoadNotice()
             AppDiagnostics.log("onAppear: hasCached=\(viewModel.hasCachedApps) apps=\(viewModel.apps.count)")
 
-            if viewModel.hasCachedApps {
-                if viewModel.automaticallyChecksUpdatesOnLaunch {
-                    Task {
-                        await viewModel.checkUpdates()
-                    }
-                }
-                return
-            }
-
             Task {
-                await viewModel.scan()
-                if viewModel.automaticallyChecksUpdatesOnLaunch {
-                    await viewModel.checkUpdates()
-                }
+                await viewModel.runLaunchRefreshIfNeeded()
             }
         }
     }
@@ -546,56 +550,159 @@ struct AppListView: View {
 
     @ViewBuilder
     private var settingsSection: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Toggle(
-                "启动 App 时自动检查更新",
-                isOn: Binding(
-                    get: { viewModel.automaticallyChecksUpdatesOnLaunch },
-                    set: { viewModel.setAutomaticallyChecksUpdatesOnLaunch($0) }
-                )
-            )
-            .toggleStyle(.checkbox)
-            .font(.system(size: 13))
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                AboutCard(info: .current)
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text("TinyFish API Key")
-                    .font(.system(size: 13, weight: .semibold))
-                SecureField(
-                    "未设置时使用 Google 搜索",
-                    text: Binding(
-                        get: { viewModel.tinyFishAPIKey },
-                        set: { viewModel.setTinyFishAPIKey($0) }
-                    )
-                )
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 13))
-                .frame(maxWidth: 420)
-            }
-
-            Divider()
-
-            Text("忽略更新检查")
-                .font(.system(size: 13, weight: .semibold))
-
-            IgnoredAppsList(
-                ignoredApps: viewModel.ignoredApps,
-                selectedIgnoredAppPath: $selectedIgnoredAppPath
-            )
-
-            HStack {
-                Spacer()
-                Button("删除") {
-                    if let selectedIgnoredAppPath {
-                        viewModel.removeIgnoredApp(path: selectedIgnoredAppPath)
-                        self.selectedIgnoredAppPath = nil
+                SettingsCard(title: "自动检查", systemImage: "clock.arrow.circlepath") {
+                    HStack(spacing: 8) {
+                        Text("启动后距离上次检测软件列表和更新")
+                        TextField(
+                            "",
+                            value: Binding(
+                                get: { viewModel.autoScanIntervalDays },
+                                set: { viewModel.setAutoScanIntervalDays($0) }
+                            ),
+                            format: .number
+                        )
+                        .textFieldStyle(.roundedBorder)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 56)
+                        Text("天之后自动扫描")
                     }
+                    .font(.system(size: 13))
+
+                    Text("默认 7 天；设为 0 则不自动检查。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
                 }
-                .disabled(selectedIgnoredAppPath == nil)
+
+                SettingsCard(title: "TinyFish API Key", systemImage: "key") {
+                    SecureField(
+                        "未设置时使用 Google 搜索",
+                        text: Binding(
+                            get: { viewModel.tinyFishAPIKey },
+                            set: { viewModel.setTinyFishAPIKey($0) }
+                        )
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 13))
+                    .frame(maxWidth: 420)
+                }
+
+                SettingsCard(
+                    title: "忽略更新检查",
+                    systemImage: "bell.slash",
+                    accessory: {
+                        Button("删除") {
+                            if let selectedIgnoredAppPath {
+                                viewModel.removeIgnoredApp(path: selectedIgnoredAppPath)
+                                self.selectedIgnoredAppPath = nil
+                            }
+                        }
+                        .disabled(selectedIgnoredAppPath == nil)
+                    }
+                ) {
+                    IgnoredAppsList(
+                        ignoredApps: viewModel.ignoredApps,
+                        selectedIgnoredAppPath: $selectedIgnoredAppPath
+                    )
+                }
             }
+            .padding(.top, 20)
+            .padding(.bottom, 24)
+            .padding(.horizontal, 32)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .padding(.top, 26)
-        .padding(.horizontal, 32)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct AboutCard: View {
+    let info: AppVersionInfo
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 56, height: 56)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(info.name)
+                    .font(.system(size: 18, weight: .semibold))
+                Text(info.versionText)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .textSelection(.enabled)
+                if let copyright = info.copyright {
+                    Text(copyright)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .settingsCardBackground()
+    }
+}
+
+private struct SettingsCard<Accessory: View, Content: View>: View {
+    let title: String
+    let systemImage: String
+    let accessory: Accessory
+    let content: Content
+
+    init(
+        title: String,
+        systemImage: String,
+        @ViewBuilder accessory: () -> Accessory,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.title = title
+        self.systemImage = systemImage
+        self.accessory = accessory()
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 18)
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                Spacer(minLength: 0)
+                accessory
+            }
+            content
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .settingsCardBackground()
+    }
+}
+
+extension SettingsCard where Accessory == EmptyView {
+    init(title: String, systemImage: String, @ViewBuilder content: () -> Content) {
+        self.init(title: title, systemImage: systemImage, accessory: { EmptyView() }, content: content)
+    }
+}
+
+private extension View {
+    func settingsCardBackground() -> some View {
+        background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(Color(nsColor: .controlBackgroundColor))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+        )
     }
 }
 
@@ -1112,6 +1219,11 @@ private struct IgnoredAppsList: View {
     let ignoredApps: [IgnoredAppRecord]
     @Binding var selectedIgnoredAppPath: URL?
 
+    /// 表头 26pt + 每行约 24pt；内容少时收紧，最多 8 行，空列表保留一行高度的提示区。
+    private var listHeight: CGFloat {
+        26 + CGFloat(min(max(ignoredApps.count, 2), 8)) * 24
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
@@ -1147,7 +1259,7 @@ private struct IgnoredAppsList: View {
             }
             .listStyle(.plain)
         }
-        .frame(minHeight: 180)
+        .frame(height: listHeight)
         .overlay {
             RoundedRectangle(cornerRadius: 6)
                 .stroke(Color.primary.opacity(0.12), lineWidth: 1)

@@ -3,6 +3,11 @@ import XCTest
 import AppManCore
 
 final class AppListViewModelTests: XCTestCase {
+    override func setUp() {
+        super.setUp()
+        _ = IsolatedSupportDirectory.install
+    }
+
     func testMultipartByteRangesSplitFileIntoFiveContinuousParts() {
         XCTAssertEqual(
             multipartByteRanges(totalBytes: 13, partCount: 5),
@@ -152,7 +157,40 @@ final class AppListViewModelTests: XCTestCase {
     }
 
     @MainActor
-    func testCancelUpdateClearsQueuedTasks() async throws {
+    func testCancelUpdateOnlyCancelsCurrentTaskAndContinuesQueue() async throws {
+        let (viewModel, gate, cleanup) = try makeQueueViewModel()
+        defer { cleanup() }
+        let appA = makeQueuedApp("QueueA")
+        let appB = makeQueuedApp("QueueB")
+        let appC = makeQueuedApp("QueueC")
+
+        let taskA = Task { await viewModel.update(appA) { _ in } }
+        await gate.waitForStart("QueueA")
+        let taskB = Task { await viewModel.update(appB) { _ in } }
+        let taskC = Task { await viewModel.update(appC) { _ in } }
+        await waitUntil { viewModel.updateQueueSummary?.total == 3 }
+
+        viewModel.cancelUpdate()
+        await gate.waitForStart("QueueB")
+        XCTAssertEqual(viewModel.updatingAppName, "QueueB")
+        XCTAssertEqual(viewModel.queuedApps.map(\.name), ["QueueC"])
+
+        await gate.finish("QueueB")
+        await gate.waitForStart("QueueC")
+        await gate.finish("QueueC")
+        await taskA.value
+        await taskB.value
+        await taskC.value
+
+        let startedOrder = await gate.startedOrder()
+        XCTAssertEqual(startedOrder, ["QueueA", "QueueB", "QueueC"])
+        XCTAssertNil(viewModel.updateQueueSummary)
+        XCTAssertEqual(viewModel.statusMessage, "已取消下载")
+        XCTAssertNil(viewModel.errorMessage)
+    }
+
+    @MainActor
+    func testCancelAllUpdatesClearsQueuedTasks() async throws {
         let (viewModel, gate, cleanup) = try makeQueueViewModel()
         defer { cleanup() }
         let appA = makeQueuedApp("QueueA")
@@ -163,7 +201,7 @@ final class AppListViewModelTests: XCTestCase {
         let taskB = Task { await viewModel.update(appB) { _ in } }
         await waitUntil { viewModel.updateQueueSummary?.total == 2 }
 
-        viewModel.cancelUpdate()
+        viewModel.cancelAllUpdates()
         await gate.finish("QueueA")
         await taskA.value
         await taskB.value
@@ -197,6 +235,137 @@ final class AppListViewModelTests: XCTestCase {
         XCTAssertNil(viewModel.updateQueueSummary)
     }
 
+    @MainActor
+    func testLaunchRefreshChecksUpdatesWhenIntervalElapsed() async throws {
+        let (viewModel, checker, store, cleanup) = try makeLaunchRefreshViewModel(
+            preferences: AppPreferences(
+                autoScanIntervalDays: 7,
+                lastFullScanAt: Date().addingTimeInterval(-8 * 86_400)
+            )
+        )
+        defer { cleanup() }
+
+        await viewModel.runLaunchRefreshIfNeeded()
+
+        XCTAssertEqual(checker.batchSizes.count, 1)
+        let saved = try store.load()
+        XCTAssertNotNil(saved.lastFullScanAt)
+        XCTAssertGreaterThan(saved.lastFullScanAt ?? .distantPast, Date().addingTimeInterval(-60))
+    }
+
+    @MainActor
+    func testLaunchRefreshSkipsWhenIntervalNotElapsed() async throws {
+        let lastScan = Date().addingTimeInterval(-2 * 86_400)
+        let (viewModel, checker, store, cleanup) = try makeLaunchRefreshViewModel(
+            preferences: AppPreferences(autoScanIntervalDays: 7, lastFullScanAt: lastScan),
+            seedCache: true
+        )
+        defer { cleanup() }
+
+        await viewModel.runLaunchRefreshIfNeeded()
+
+        XCTAssertTrue(checker.batchSizes.isEmpty)
+        XCTAssertEqual(try store.load().lastFullScanAt, lastScan)
+    }
+
+    @MainActor
+    func testLaunchRefreshSkipsWhenIntervalIsZero() async throws {
+        let (viewModel, checker, _, cleanup) = try makeLaunchRefreshViewModel(
+            preferences: AppPreferences(autoScanIntervalDays: 0, lastFullScanAt: nil),
+            seedCache: true
+        )
+        defer { cleanup() }
+
+        await viewModel.runLaunchRefreshIfNeeded()
+
+        XCTAssertTrue(checker.batchSizes.isEmpty)
+    }
+
+    @MainActor
+    func testLaunchRefreshWithoutCacheScansAndChecksEvenWhenNotDue() async throws {
+        let (viewModel, checker, _, cleanup) = try makeLaunchRefreshViewModel(
+            preferences: AppPreferences(
+                autoScanIntervalDays: 7,
+                lastFullScanAt: Date().addingTimeInterval(-86_400)
+            )
+        )
+        defer { cleanup() }
+        XCTAssertFalse(viewModel.hasCachedApps)
+
+        await viewModel.runLaunchRefreshIfNeeded()
+
+        XCTAssertEqual(viewModel.apps.count, 1)
+        XCTAssertEqual(checker.batchSizes.count, 1)
+    }
+
+    @MainActor
+    func testLaunchRefreshWithoutCacheOnlyScansWhenAutoCheckDisabled() async throws {
+        let (viewModel, checker, _, cleanup) = try makeLaunchRefreshViewModel(
+            preferences: AppPreferences(autoScanIntervalDays: 0, lastFullScanAt: nil)
+        )
+        defer { cleanup() }
+
+        await viewModel.runLaunchRefreshIfNeeded()
+
+        XCTAssertEqual(viewModel.apps.count, 1)
+        XCTAssertTrue(checker.batchSizes.isEmpty)
+    }
+
+    @MainActor
+    func testSettingIntervalPersistsAndClampsNegativeValues() async throws {
+        let (viewModel, _, store, cleanup) = try makeLaunchRefreshViewModel(
+            preferences: AppPreferences(autoScanIntervalDays: 7, lastFullScanAt: nil)
+        )
+        defer { cleanup() }
+
+        viewModel.setAutoScanIntervalDays(14)
+        XCTAssertEqual(try store.load().autoScanIntervalDays, 14)
+
+        viewModel.setAutoScanIntervalDays(-3)
+        XCTAssertEqual(viewModel.autoScanIntervalDays, 0)
+        XCTAssertEqual(try store.load().autoScanIntervalDays, 0)
+    }
+
+    @MainActor
+    private func makeLaunchRefreshViewModel(
+        preferences: AppPreferences,
+        seedCache: Bool = false
+    ) throws -> (AppListViewModel, BatchRecordingUpdateChecker, AppPreferencesStore, () -> Void) {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let scanRoot = root.appendingPathComponent("Applications", isDirectory: true)
+        let appURL = scanRoot.appendingPathComponent("Sample.app", isDirectory: true)
+        let contents = appURL.appendingPathComponent("Contents", isDirectory: true)
+        try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+        let plist: [String: Any] = [
+            "CFBundleIdentifier": "com.example.sample",
+            "CFBundleName": "Sample",
+            "CFBundleShortVersionString": "1.0"
+        ]
+        try (plist as NSDictionary).write(to: contents.appendingPathComponent("Info.plist"))
+
+        let store = AppPreferencesStore(storeURL: root.appendingPathComponent("preferences.json"))
+        try store.save(preferences)
+        let cache = AppRecordCache(cacheURL: root.appendingPathComponent("apps-cache.json"))
+        if seedCache {
+            try cache.save([makeRecord(path: appURL.path)])
+        }
+        let checker = BatchRecordingUpdateChecker()
+        let viewModel = AppListViewModel(
+            scanner: AppScanner(scanRoots: [scanRoot]),
+            installSourceResolver: InstallSourceResolver(
+                homebrewDetector: NoHomebrewDetector(),
+                macAppStoreDetector: NoAppStoreDetector(),
+                sparkleFeedDetector: NoSparkleDetector()
+            ),
+            updateChecker: checker,
+            appCache: cache,
+            ignoreListStore: UpdateIgnoreListStore(storeURL: root.appendingPathComponent("ignored.json")),
+            preferencesStore: store
+        )
+        return (viewModel, checker, store, { try? FileManager.default.removeItem(at: root) })
+    }
+
     private func makeQueuedApp(_ name: String) -> AppRecord {
         makeRecord(
             path: "/Applications/\(name).app",
@@ -218,7 +387,7 @@ final class AppListViewModelTests: XCTestCase {
             downloadData: { url, _ in
                 let name = url.deletingPathExtension().lastPathComponent
                 await gate.markStarted(name)
-                await gate.waitForFinish(name)
+                try await gate.waitForFinish(name)
                 if name == "QueueFail" {
                     throw URLError(.timedOut)
                 }
@@ -1344,7 +1513,8 @@ private actor DownloadGate {
     private var started: [String] = []
     private var finished: Set<String> = []
     private var startWaiters: [(String, CheckedContinuation<Void, Never>)] = []
-    private var finishWaiters: [String: CheckedContinuation<Void, Never>] = [:]
+    private var finishWaiters: [String: (UUID, CheckedContinuation<Void, Never>)] = [:]
+    private var cancelledIDs: Set<UUID> = []
 
     func markStarted(_ name: String) {
         started.append(name)
@@ -1364,18 +1534,39 @@ private actor DownloadGate {
         }
     }
 
-    func waitForFinish(_ name: String) async {
+    /// 与真实下载一致：任务被取消时立即以 URLError.cancelled 结束。
+    func waitForFinish(_ name: String) async throws {
         guard !finished.contains(name) else {
             return
         }
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            finishWaiters[name] = continuation
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                if finished.contains(name) || cancelledIDs.contains(id) {
+                    continuation.resume()
+                } else {
+                    finishWaiters[name] = (id, continuation)
+                }
+            }
+            if cancelledIDs.contains(id) {
+                throw URLError(.cancelled)
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id: id, name: name) }
+        }
+    }
+
+    private func cancelWaiter(id: UUID, name: String) {
+        cancelledIDs.insert(id)
+        if let waiter = finishWaiters[name], waiter.0 == id {
+            finishWaiters.removeValue(forKey: name)
+            waiter.1.resume()
         }
     }
 
     func finish(_ name: String) {
         finished.insert(name)
-        finishWaiters.removeValue(forKey: name)?.resume()
+        finishWaiters.removeValue(forKey: name)?.1.resume()
     }
 
     func startedOrder() -> [String] {
@@ -1392,4 +1583,16 @@ private func waitUntil(
     while !condition(), Date() < deadline {
         try? await Task.sleep(nanoseconds: 10_000_000)
     }
+}
+
+private struct NoHomebrewDetector: HomebrewDetecting {
+    func detectInstallSource(for app: AppRecord) throws -> InstallSource? { nil }
+}
+
+private struct NoAppStoreDetector: MacAppStoreDetecting {
+    func isAppStoreApp(_ app: AppRecord) -> Bool { false }
+}
+
+private struct NoSparkleDetector: SparkleFeedDetecting {
+    func detectFeedURL(for app: AppRecord) throws -> URL? { nil }
 }
