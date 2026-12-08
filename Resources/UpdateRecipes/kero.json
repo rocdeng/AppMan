@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 2,
+  "id": "sh.kero",
+  "name": "Kero",
+  "revision": 1,
+  "baseRevision": null,
+  "notes": "官网 kero.sh 链接到 egoist/kero，版本来自 GitHub 最新正式 Release 的 v 标签。macOS 安装包按 arm64/amd64 分别选择 dmg，排除服务端、增量包、命令行压缩包与 Windows/Linux 资源。",
+  "match": {
+    "bundleIdentifier": "sh.kero",
+    "appName": null,
+    "teamIdentifier": null
+  },
+  "installedVersion": null,
+  "source": {
+    "type": "githubRelease",
+    "repo": "egoist/kero",
+    "tagPattern": null,
+    "asset": {
+      "arm64": "/kero-[0-9.]+-arm64\\.dmg$",
+      "x86_64": "/kero-[0-9.]+-amd64\\.dmg$"
+    }
+  },
+  "packageURL": null,
+  "updatePageURL": "https://kero.sh/download"
+}

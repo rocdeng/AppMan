@@ -2,9 +2,9 @@
   "schemaVersion": 2,
   "id": "org.torproject.torbrowser",
   "name": "Tor Browser",
-  "revision": 1,
+  "revision": 2,
   "baseRevision": null,
-  "notes": "这个规则使用 Tor Project 官方按平台更新 JSON download-macos.json。version 是稳定版版本，binary 是 macOS DMG 直链；不再使用已废弃的跨平台 downloads.json。",
+  "notes": "使用 Homebrew Cask tor-browser 的稳定版元数据，版本与本机 CFBundleShortVersionString 比较，安装包仍来自 Tor Project 官方主机，并使用 Cask 声明的 SHA-256 校验。原 aus1.torproject.org 的 download-macos.json 在当前网络下 TLS 握手失败，改用可访问的 formulae.brew.sh 读取版本。此调整只解决版本检查；官方下载安装包主机若仍无法访问，下载仍会失败。",
   "match": {
     "bundleIdentifier": "org.torproject.torbrowser",
     "appName": null,
@@ -12,11 +12,8 @@
   },
   "installedVersion": null,
   "source": {
-    "type": "json",
-    "url": "https://aus1.torproject.org/torbrowser/update_3/release/download-macos.json",
-    "version": "version",
-    "versionPattern": null,
-    "download": "binary"
+    "type": "homebrewCask",
+    "token": "tor-browser"
   },
   "packageURL": null,
   "updatePageURL": "https://www.torproject.org/download/"

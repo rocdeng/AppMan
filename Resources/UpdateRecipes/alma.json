@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 2,
+  "id": "com.yetone.alma",
+  "name": "Alma",
+  "revision": 1,
+  "baseRevision": null,
+  "notes": "已核实本机 Bundle ID 与 Contents/Resources/app-update.yml 中的官方更新主机 updates.alma.now。latest-mac.yml 的 version 是原生客户端版本，files 同时提供 arm64 与 x64 的 zip/dmg；只选当前架构的 dmg。",
+  "match": {
+    "bundleIdentifier": "com.yetone.alma",
+    "appName": null,
+    "teamIdentifier": null
+  },
+  "installedVersion": null,
+  "source": {
+    "type": "electronUpdater",
+    "url": "https://updates.alma.now/latest-mac.yml",
+    "asset": {
+      "arm64": "-mac-arm64\\.dmg$",
+      "x86_64": "-mac-x64\\.dmg$"
+    }
+  },
+  "packageURL": null,
+  "updatePageURL": "https://alma.now/"
+}

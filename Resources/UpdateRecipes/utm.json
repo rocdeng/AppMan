@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 2,
+  "id": "com.utmapp.UTM",
+  "name": "UTM",
+  "revision": 1,
+  "baseRevision": null,
+  "notes": "UTM 官方 GitHub 仓库 utmapp/UTM 发布 v5.0.8 这类产品版本，与 CFBundleShortVersionString 比较，不能与内部构建号比较。只选择 macOS UTM.dmg，排除 UTM-SE、iOS ipa 等资源；dmg 同时支持 Apple Silicon 与 Intel。",
+  "match": {
+    "bundleIdentifier": "com.utmapp.UTM",
+    "appName": null,
+    "teamIdentifier": null
+  },
+  "installedVersion": null,
+  "source": {
+    "type": "githubRelease",
+    "repo": "utmapp/UTM",
+    "tagPattern": null,
+    "asset": "/UTM\\.dmg$"
+  },
+  "packageURL": null,
+  "updatePageURL": "https://mac.getutm.app/"
+}

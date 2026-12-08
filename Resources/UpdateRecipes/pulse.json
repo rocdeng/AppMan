@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 2,
+  "id": "com.egoist.pulse",
+  "name": "Pulse",
+  "revision": 1,
+  "baseRevision": null,
+  "notes": "官网 pulse.egoist.dev 链接到 egoist/pulse-feedback；该仓库同时发布客户端。版本来自最新正式 Release 的 v 标签，macOS 安装包为 Pulse.<version>.arm64.dmg。目前只有 Apple Silicon 构建，Intel 上可查版本但不提供不兼容安装包。",
+  "match": {
+    "bundleIdentifier": "com.egoist.pulse",
+    "appName": null,
+    "teamIdentifier": null
+  },
+  "installedVersion": null,
+  "source": {
+    "type": "githubRelease",
+    "repo": "egoist/pulse-feedback",
+    "tagPattern": null,
+    "asset": "/Pulse\\.[0-9.]+\\.arm64\\.dmg$"
+  },
+  "packageURL": null,
+  "updatePageURL": "https://pulse.egoist.dev/"
+}

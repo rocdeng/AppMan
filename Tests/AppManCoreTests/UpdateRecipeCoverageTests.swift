@@ -62,6 +62,14 @@ final class UpdateRecipeCoverageTests: XCTestCase {
         ).load()
         let recipesByID = Dictionary(uniqueKeysWithValues: recipes.map { ($0.id, $0) })
         let expectedPublicRecipeIDs = [
+            "com.yetone.alma",
+            "ai.storyteller.craft-anything",
+            "com.bot.pc.doubao",
+            "com.google.GeminiMacOS",
+            "sh.kero",
+            "com.oteam.super-ai",
+            "com.egoist.pulse",
+            "com.utmapp.UTM",
             "com.openai.codex",
             "com.google.android.studio",
             "com.google.Chrome",
@@ -162,6 +170,92 @@ final class UpdateRecipeCoverageTests: XCTestCase {
         )
     }
 
+    func testBundledAlmaAndOTeamRecipesSelectDiskImagesForBothArchitectures() throws {
+        let cases = [
+            ("com.yetone.alma", "https://updates.alma.now/latest-mac.yml", "0.4.704",
+             "alma-0.4.704-mac-arm64", "alma-0.4.704-mac-x64"),
+            ("com.oteam.super-ai", "https://oteam.kingsoft.com/electron/mac/latest-mac.yml", "3.10.38",
+             "OTeam_3.10.38_arm64", "OTeam_3.10.38_x64"),
+        ]
+
+        for (id, feedURL, version, armName, intelName) in cases {
+            let recipe = try bundledRecipe(id: id)
+            // 上游 feed 同时列出两个架构的 zip 和 dmg，且顺序不固定。
+            let feed = """
+            version: \(version)
+            files:
+              - url: \(intelName).zip
+              - url: \(armName).zip
+              - url: \(intelName).dmg
+              - url: \(armName).dmg
+            path: \(intelName).zip
+            """
+            for architecture in [PackageTargetArchitecture.appleSilicon, .intel] {
+                let runner = UpdateRecipeRunner(fetchData: { url in
+                    guard url.absoluteString == feedURL else { throw URLError(.badURL) }
+                    return Data(feed.utf8)
+                }, architecture: architecture)
+                let release = try runner.latestRelease(
+                    using: recipe, for: makeApp(name: recipe.name, bundleIdentifier: id)
+                )
+                let filename = architecture == .appleSilicon ? armName : intelName
+                XCTAssertEqual(release?.latestVersion, version, id)
+                XCTAssertEqual(
+                    release?.packageURL,
+                    URL(string: filename + ".dmg", relativeTo: URL(string: feedURL))?.absoluteURL,
+                    id
+                )
+            }
+        }
+    }
+
+    func testBundledCraftAnythingRecipeExcludesCLIAndWebArchives() throws {
+        let recipe = try bundledRecipe(id: "ai.storyteller.craft-anything")
+        let baseURL = "https://github.com/storytold/craft-anything/releases/download/v0.6.1/"
+        let json = """
+        {"tag_name":"v0.6.1","assets":[
+          {"browser_download_url":"\(baseURL)craft-anything-cli-0.6.1-macos-universal.zip"},
+          {"browser_download_url":"\(baseURL)craft-anything-web-0.6.1.zip"},
+          {"browser_download_url":"\(baseURL)craft-anything-0.6.1-macos-universal.dmg"}
+        ]}
+        """
+        for architecture in [PackageTargetArchitecture.appleSilicon, .intel] {
+            let runner = UpdateRecipeRunner(fetchData: { url in
+                guard url.absoluteString == "https://api.github.com/repos/storytold/craft-anything/releases/latest"
+                else { throw URLError(.badURL) }
+                return Data(json.utf8)
+            }, architecture: architecture)
+            let release = try runner.latestRelease(
+                using: recipe, for: makeApp(name: recipe.name, bundleIdentifier: recipe.id)
+            )
+            XCTAssertEqual(release?.latestVersion, "0.6.1")
+            XCTAssertEqual(release?.packageURL, URL(string: baseURL + "craft-anything-0.6.1-macos-universal.dmg"))
+        }
+    }
+
+    func testBundledTorBrowserRecipeChecksVersionWithoutContactingTorHosts() throws {
+        let recipe = try bundledRecipe(id: "org.torproject.torbrowser")
+        let packageURL = "https://www.torproject.org/dist/torbrowser/16.0.1/tor-browser-macos-16.0.1.dmg"
+        let sha256 = "f7c1f995969e6588a770d2096591ac397cd2cbb8a85b8c0c30ec206290ec2b90"
+        let json = """
+        {"version":"16.0.1","url":"\(packageURL)","sha256":"\(sha256)"}
+        """
+        for architecture in [PackageTargetArchitecture.appleSilicon, .intel] {
+            let runner = UpdateRecipeRunner(fetchData: { url in
+                guard url.absoluteString == "https://formulae.brew.sh/api/cask/tor-browser.json"
+                else { throw URLError(.secureConnectionFailed) }
+                return Data(json.utf8)
+            }, architecture: architecture)
+            let release = try XCTUnwrap(runner.latestRelease(
+                using: recipe, for: makeApp(name: recipe.name, bundleIdentifier: recipe.id)
+            ))
+
+            XCTAssertEqual(release.latestVersion, "16.0.1")
+            XCTAssertEqual(release.packageURL, URL(string: packageURL))
+            XCTAssertEqual(release.sha256, sha256)
+        }
+    }
+
     private func bundledRecipe(id: String) throws -> UpdateRecipe {
         let recipes = try FileUpdateRecipeStore(
             builtInDirectoryURLs: [Self.bundledRecipeDirectory],
@@ -172,6 +266,14 @@ final class UpdateRecipeCoverageTests: XCTestCase {
 
     private var scannedSelfInstalledApps: [AppRecord] {
         [
+            makeApp(name: "Alma", bundleIdentifier: "com.yetone.alma"),
+            makeApp(name: "Craft Anything", bundleIdentifier: "ai.storyteller.craft-anything"),
+            makeApp(name: "Doubao", bundleIdentifier: "com.bot.pc.doubao"),
+            makeApp(name: "Gemini", bundleIdentifier: "com.google.GeminiMacOS"),
+            makeApp(name: "Kero", bundleIdentifier: "sh.kero"),
+            makeApp(name: "OTeam", bundleIdentifier: "com.oteam.super-ai"),
+            makeApp(name: "Pulse", bundleIdentifier: "com.egoist.pulse"),
+            makeApp(name: "UTM", bundleIdentifier: "com.utmapp.UTM"),
             makeApp(name: "Android Studio", bundleIdentifier: "com.google.android.studio"),
             makeApp(name: "AppCleaner", bundleIdentifier: "net.freemacsoft.AppCleaner"),
             makeApp(name: "Autodesk Fusion", bundleIdentifier: "com.autodesk.dls.streamer.scriptapp.Autodesk-Fusion"),

@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 2,
+  "id": "ai.storyteller.craft-anything",
+  "name": "Craft Anything",
+  "revision": 1,
+  "baseRevision": null,
+  "notes": "版本与安装包取项目 GitHub Releases，tag 为 v0.6.1 这类产品版本，macOS 使用 universal dmg。候选站 craftanything.online 自述为非官方指南，因此参考页改为项目仓库；排除 CLI、Web 和 Windows zip。",
+  "match": {
+    "bundleIdentifier": "ai.storyteller.craft-anything",
+    "appName": null,
+    "teamIdentifier": null
+  },
+  "installedVersion": null,
+  "source": {
+    "type": "githubRelease",
+    "repo": "storytold/craft-anything",
+    "tagPattern": null,
+    "asset": "/craft-anything-[0-9.]+-macos-universal\\.dmg$"
+  },
+  "packageURL": null,
+  "updatePageURL": "https://github.com/storytold/craft-anything"
+}

@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 2,
+  "id": "com.oteam.super-ai",
+  "name": "OTeam",
+  "revision": 1,
+  "baseRevision": null,
+  "notes": "本机 Contents/Resources/app-update.yml 的 generic 更新源是 https://oteam.kingsoft.com/electron/mac/。latest-mac.yml 提供可比较的产品 version，以及 arm64/x64 的 dmg 和 zip；只选当前架构的 dmg。使用应用配置中的金山官方主机，替换搜索候选 oteam.shop。",
+  "match": {
+    "bundleIdentifier": "com.oteam.super-ai",
+    "appName": null,
+    "teamIdentifier": null
+  },
+  "installedVersion": null,
+  "source": {
+    "type": "electronUpdater",
+    "url": "https://oteam.kingsoft.com/electron/mac/latest-mac.yml",
+    "asset": {
+      "arm64": "_arm64\\.dmg$",
+      "x86_64": "_x64\\.dmg$"
+    }
+  },
+  "packageURL": null,
+  "updatePageURL": "https://oteam.kingsoft.com/"
+}

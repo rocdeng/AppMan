@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 2,
+  "id": "com.bot.pc.doubao",
+  "name": "Doubao",
+  "revision": 1,
+  "baseRevision": null,
+  "notes": "消费版豆包，精确匹配 com.bot.pc.doubao，区别于办公版 com.work.pc.doubao。Homebrew Cask doubao 的应用与偏好文件标识对应本机，安装包来自官方 lf-flow-web-cdn.doubao.com 的 Doubao_universal_<version>.dmg。官网使用 www.doubao.com，避免候选搜索结果 www-doubao.com。",
+  "match": {
+    "bundleIdentifier": "com.bot.pc.doubao",
+    "appName": null,
+    "teamIdentifier": null
+  },
+  "installedVersion": null,
+  "source": {
+    "type": "homebrewCask",
+    "token": "doubao"
+  },
+  "packageURL": null,
+  "updatePageURL": "https://www.doubao.com/download/"
+}

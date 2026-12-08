@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 2,
+  "id": "com.google.GeminiMacOS",
+  "name": "Gemini",
+  "revision": 1,
+  "baseRevision": null,
+  "notes": "Google Gemini macOS 客户端，Bundle ID com.google.GeminiMacOS。使用 Homebrew Cask google-gemini，下载地址位于 dl.google.com。不能使用 token gemini：它对应 MacPaw Gemini 2 重复文件清理工具。本次核实 Cask 版本低于本机版本，不应提示降级。",
+  "match": {
+    "bundleIdentifier": "com.google.GeminiMacOS",
+    "appName": null,
+    "teamIdentifier": null
+  },
+  "installedVersion": null,
+  "source": {
+    "type": "homebrewCask",
+    "token": "google-gemini"
+  },
+  "packageURL": null,
+  "updatePageURL": "https://gemini.google/as/mac/"
+}
