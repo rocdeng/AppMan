@@ -38,7 +38,6 @@ struct AppListView: View {
     @State private var selectedAppID: AppRecord.ID?
     @State private var didScanOnAppear = false
     @State private var searchText = ""
-    @State private var searchFocusToken = 0
     @State private var isShowingAppInfo = false
     @State private var appPendingUninstall: AppRecord?
     @State private var appPendingSelfUpdateURL: AppRecord?
@@ -66,29 +65,21 @@ struct AppListView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .top) {
-            Color(nsColor: .windowBackgroundColor)
-                .ignoresSafeArea()
-
-            content
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: .windowBackgroundColor))
-        .background(
-            SystemWindowConfigurator(
-                subtitle: selectedSection == .apps ? "所有应用程序" : "设置"
+        content
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .nativeToolbarBackground()
+            .background(
+                SystemWindowConfigurator(
+                    subtitle: selectedSection == .apps ? "所有应用程序" : "设置"
+                )
             )
-        )
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                HStack(spacing: 10) {
-                    ControlGroup {
+            .searchable(text: $searchText, placement: .toolbar, prompt: "搜索 App")
+            .toolbar {
+                ToolbarItemGroup(placement: .navigation) {
                     Button {
                         isShowingAppInfo = true
                     } label: {
-                        Image(systemName: "info.circle")
-                            .font(.system(size: 15, weight: .regular))
-                            .frame(width: 36, height: 36)
+                        Label("App 信息", systemImage: "info.circle")
                     }
                     .disabled(isBusy || selectedApp == nil)
                     .help("App 信息")
@@ -101,15 +92,17 @@ struct AppListView: View {
                             await viewModel.checkUpdates(for: selectedApp)
                         }
                     } label: {
-                        Image(systemName: "arrow.clockwise.circle")
-                            .font(.system(size: 15, weight: .regular))
-                            .frame(width: 36, height: 36)
+                        Label("检查更新", systemImage: "arrow.clockwise.circle")
                     }
                     .disabled(isBusy || selectedApp == nil)
                     .help("检查更新")
-                    }
+                }
 
-                    ControlGroup {
+                if #available(macOS 26.0, *) {
+                    ToolbarSpacer(.fixed, placement: .navigation)
+                }
+
+                ToolbarItemGroup(placement: .navigation) {
                     Menu {
                         Button("更新 App 列表") {
                             Task {
@@ -130,9 +123,7 @@ struct AppListView: View {
                             }
                         }
                     } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .font(.system(size: 15, weight: .regular))
-                            .frame(width: 36, height: 36)
+                        Label("更多更新操作", systemImage: "ellipsis.circle")
                     }
                     .disabled(isBusy)
                     .help("更多更新操作")
@@ -140,47 +131,23 @@ struct AppListView: View {
                     Button {
                         appPendingUninstall = selectedApp
                     } label: {
-                        Image(systemName: "trash")
-                            .font(.system(size: 14, weight: .regular))
-                            .frame(width: 36, height: 36)
+                        Label("卸载", systemImage: "trash")
                     }
                     .disabled(isBusy || selectedApp == nil)
                     .help("卸载")
-                    }
-
-                    ZStack {
-                        ToolbarSectionControl(selection: $selectedSection)
-                        HStack(spacing: 0) {
-                            ForEach(AppSection.allCases) { section in
-                                Text(section.rawValue)
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(.primary)
-                                    .frame(maxWidth: .infinity)
-                            }
-                        }
-                        .allowsHitTesting(false)
-                    }
-                    .frame(width: 230)
                 }
-                .controlSize(.large)
-            }
 
-            ToolbarItem(placement: .primaryAction) {
-                ToolbarSearchField(
-                    text: $searchText,
-                    focusToken: searchFocusToken
-                )
-                .frame(width: 205)
+                ToolbarItem(placement: .principal) {
+                    Picker("视图", selection: $selectedSection) {
+                        ForEach(AppSection.allCases) { section in
+                            Text(section.rawValue).tag(section)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 204)
+                }
             }
-        }
-        .background {
-            Button("搜索") {
-                searchFocusToken += 1
-            }
-            .keyboardShortcut("f", modifiers: .command)
-            .opacity(0)
-            .frame(width: 0, height: 0)
-        }
         .overlay {
             if viewModel.isScanning || viewModel.isCheckingUpdates || viewModel.isUpdatingApp || viewModel.isUninstalling {
                 ProgressOverlay(
@@ -301,11 +268,13 @@ struct AppListView: View {
         .overlay(alignment: .top) {
             if let statusMessage = viewModel.statusMessage {
                 Text(statusMessage)
-                    .font(.system(size: 13))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(.regularMaterial, in: Capsule())
-                    .padding(.top, 8)
+                    .font(.system(size: 13, weight: .medium))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .nativeLiquidGlassSurface(in: Capsule())
+                    .shadow(color: .black.opacity(0.10), radius: 14, y: 5)
+                    .padding(.top, 10)
+                    .transition(.move(edge: .top).combined(with: .opacity))
                     .onAppear {
                         Task {
                             try? await Task.sleep(nanoseconds: 1_600_000_000)
@@ -316,6 +285,7 @@ struct AppListView: View {
                     }
             }
         }
+        .animation(.snappy(duration: 0.24), value: viewModel.statusMessage)
         .sheet(isPresented: $isShowingAppInfo) {
             if let selectedApp {
                 AppInfoDialog(app: selectedApp)
@@ -614,6 +584,7 @@ struct AppListView: View {
             .padding(.horizontal, 32)
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
+        .nativeSoftTopScrollEdgeEffect()
     }
 }
 
@@ -621,13 +592,13 @@ private struct AboutCard: View {
     let info: AppVersionInfo
 
     var body: some View {
-        HStack(spacing: 14) {
+        VStack(spacing: 14) {
             Image(nsImage: NSApp.applicationIconImage)
                 .resizable()
                 .interpolation(.high)
                 .frame(width: 56, height: 56)
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(spacing: 4) {
                 Text(info.name)
                     .font(.system(size: 18, weight: .semibold))
                 Text(info.versionText)
@@ -641,10 +612,10 @@ private struct AboutCard: View {
                         .foregroundStyle(.tertiary)
                 }
             }
-            Spacer(minLength: 0)
         }
+        .multilineTextAlignment(.center)
         .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .center)
         .settingsCardBackground()
     }
 }
@@ -696,13 +667,43 @@ extension SettingsCard where Accessory == EmptyView {
 private extension View {
     func settingsCardBackground() -> some View {
         background(
-            RoundedRectangle(cornerRadius: 10)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(Color(nsColor: .controlBackgroundColor))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 10)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
         )
+    }
+
+    @ViewBuilder
+    func nativeLiquidGlassSurface<S: Shape>(in shape: S, isInteractive: Bool = false) -> some View {
+        if #available(macOS 26.0, *) {
+            glassEffect(isInteractive ? .regular.interactive() : .regular, in: shape)
+        } else {
+            background(.regularMaterial, in: shape)
+                .overlay {
+                    shape.stroke(Color.primary.opacity(0.10), lineWidth: 0.75)
+                }
+        }
+    }
+
+    @ViewBuilder
+    func nativeSoftTopScrollEdgeEffect() -> some View {
+        if #available(macOS 26.0, *) {
+            scrollEdgeEffectStyle(.soft, for: .top)
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
+    func nativeToolbarBackground() -> some View {
+        if #available(macOS 15.0, *) {
+            toolbarBackgroundVisibility(.automatic, for: .windowToolbar)
+        } else {
+            self
+        }
     }
 }
 
@@ -758,9 +759,9 @@ private struct ProgressOverlay: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(minWidth: 300, maxWidth: 380)
-            .padding(20)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-            .shadow(color: .black.opacity(0.18), radius: 18, y: 6)
+            .padding(22)
+            .nativeLiquidGlassSurface(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .shadow(color: .black.opacity(0.14), radius: 24, y: 10)
         }
         .allowsHitTesting(false)
         .background(EscapeKeyCatcher(action: cancel).frame(width: 0, height: 0))
@@ -1299,7 +1300,7 @@ private struct UninstallReviewDialog: View {
                     ProgressView("正在查找关联文件...")
                         .font(.system(size: 12))
                         .padding(16)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                        .nativeLiquidGlassSurface(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
             }
             .frame(height: 330)
@@ -2372,10 +2373,14 @@ private struct SystemWindowConfigurator: NSViewRepresentable {
         window.title = "AppMan"
         window.subtitle = subtitle
         window.titleVisibility = .visible
-        window.titlebarAppearsTransparent = true
         window.toolbarStyle = .unified
-        window.toolbar?.sizeMode = .regular
         window.titlebarSeparatorStyle = .none
+        if #available(macOS 26.0, *) {
+            window.titlebarAppearsTransparent = false
+        } else {
+            window.titlebarAppearsTransparent = true
+            window.toolbar?.sizeMode = .regular
+        }
         window.backgroundColor = .windowBackgroundColor
         window.sharingType = .readOnly
         window.acceptsMouseMovedEvents = true
@@ -3182,6 +3187,12 @@ private struct AppCatalogHeader: View {
                         .offset(x: offset, y: 4)
                 }
             }
+        }
+        .background(.bar)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color.primary.opacity(0.08))
+                .frame(height: 0.5)
         }
     }
 
