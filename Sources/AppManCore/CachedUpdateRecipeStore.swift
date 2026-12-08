@@ -7,7 +7,7 @@ public final class CachedUpdateRecipeStore: UpdateRecipeStoring, @unchecked Send
     private let lock = NSLock()
     private var cachedReport: RecipeLoadReport?
 
-    public init(base: any UpdateRecipeStoring = FileUpdateRecipeStore()) {
+    public init(base: any UpdateRecipeStoring = MergedUpdateRecipeStore()) {
         self.base = base
     }
 
