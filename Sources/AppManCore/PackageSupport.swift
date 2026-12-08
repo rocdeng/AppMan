@@ -1,6 +1,6 @@
 import Foundation
 
-public enum PackageTargetArchitecture: Sendable {
+public enum PackageTargetArchitecture: Equatable, Hashable, Sendable {
     case appleSilicon
     case intel
 
@@ -10,6 +10,17 @@ public enum PackageTargetArchitecture: Sendable {
         #else
         return .intel
         #endif
+    }
+
+    public init?(recipeKey: String) {
+        switch recipeKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "arm64":
+            self = .appleSilicon
+        case "x86_64":
+            self = .intel
+        default:
+            return nil
+        }
     }
 
     func score(packageName: String) -> Int {

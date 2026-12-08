@@ -168,6 +168,91 @@ final class UpdateRecipeValidationServiceTests: XCTestCase {
         XCTAssertNil(try service.matchingRecipe(for: otherApp))
     }
 
+    func testValidationSupportsExplicitDualArchitectureSelection() throws {
+        let checkURL = URL(string: "https://example.com/releases")!
+        let arm64URL = URL(string: "https://example.com/App-2.0-arm64.dmg")!
+        let x86URL = URL(string: "https://example.com/App-2.0-x86_64.dmg")!
+        let recipe = UpdateRecipe(
+            id: "com.example.Dual",
+            name: "Dual",
+            match: UpdateRecipe.Match(bundleIdentifier: "com.example.Dual"),
+            source: .html(
+                checks: [
+                    UpdateRecipe.HTMLCheck(
+                        url: ArchString(checkURL.absoluteString),
+                        pattern: ArchString(#"Latest version ([0-9.]+)"#)
+                    ),
+                ],
+                select: .first,
+                download: nil
+            ),
+            packageURL: ArchString(perArchitecture: [
+                "arm64": arm64URL.absoluteString,
+                "x86_64": x86URL.absoluteString,
+            ]),
+            updatePageURL: checkURL
+        )
+        let app = makeApp()
+
+        let armService = UpdateRecipeValidationService(
+            recipeStore: StubRecipeStore(recipes: [recipe]),
+            architecture: .appleSilicon,
+            fetchData: { _ in Data("Latest version 2.0".utf8) },
+            probeDownload: { url in
+                XCTAssertEqual(url, arm64URL)
+                return "HTTP 206"
+            }
+        )
+        let armResult = try armService.validate(app: app, recipe: recipe)
+        XCTAssertEqual(armResult.packageURL, arm64URL)
+        XCTAssertTrue(armResult.downloadIsValid)
+
+        let intelService = UpdateRecipeValidationService(
+            recipeStore: StubRecipeStore(recipes: [recipe]),
+            architecture: .intel,
+            fetchData: { _ in Data("Latest version 2.0".utf8) },
+            probeDownload: { url in
+                XCTAssertEqual(url, x86URL)
+                return "HTTP 206"
+            }
+        )
+        let intelResult = try intelService.validate(app: app, recipe: recipe)
+        XCTAssertEqual(intelResult.packageURL, x86URL)
+        XCTAssertTrue(intelResult.downloadIsValid)
+    }
+
+    func testValidationRejectsMismatchedPackageForExplicitArchitecture() throws {
+        let checkURL = URL(string: "https://example.com/releases")!
+        let armOnlyRecipe = makeRecipe(
+            checkURL: checkURL,
+            packageURL: URL(string: "https://example.com/App-2.0-arm64.dmg")!
+        )
+        let intelOnlyRecipe = makeRecipe(
+            checkURL: checkURL,
+            packageURL: URL(string: "https://example.com/App-2.0-x86_64.dmg")!
+        )
+        let service = UpdateRecipeValidationService(
+            recipeStore: StubRecipeStore(recipes: [armOnlyRecipe, intelOnlyRecipe]),
+            fetchData: { _ in Data("Latest version 2.0".utf8) },
+            probeDownload: { _ in XCTFail("架构冲突时不应探测安装包"); return "" }
+        )
+
+        let intelMismatch = try service.validate(app: makeApp(), recipe: armOnlyRecipe, architecture: .intel)
+        XCTAssertFalse(intelMismatch.downloadIsValid)
+        XCTAssertTrue(intelMismatch.downloadValidationMessage.contains("x86_64"))
+
+        let armMismatch = try service.validate(app: makeApp(), recipe: intelOnlyRecipe, architecture: .appleSilicon)
+        XCTAssertFalse(armMismatch.downloadIsValid)
+        XCTAssertTrue(armMismatch.downloadValidationMessage.contains("arm64"))
+    }
+
+    func testPackageTargetArchitectureParsesRecipeKey() {
+        XCTAssertEqual(PackageTargetArchitecture(recipeKey: "arm64"), .appleSilicon)
+        XCTAssertEqual(PackageTargetArchitecture(recipeKey: "x86_64"), .intel)
+        XCTAssertEqual(PackageTargetArchitecture(recipeKey: " ARM64 "), .appleSilicon)
+        XCTAssertNil(PackageTargetArchitecture(recipeKey: "universal"))
+    }
+
     private func makeRecipe(checkURL: URL, packageURL: URL?) -> UpdateRecipe {
         UpdateRecipe(
             id: "com.example.App",

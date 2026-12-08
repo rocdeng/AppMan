@@ -27,24 +27,29 @@ public struct UpdateRecipeValidationResult: Equatable, Sendable {
 
 public struct UpdateRecipeValidationService: Sendable {
     private let recipeStore: any UpdateRecipeStoring
+    private let architecture: PackageTargetArchitecture
     private let fetchData: @Sendable (URL) throws -> Data
     private let probeDownload: @Sendable (URL) throws -> String
 
     public init(
         recipeStore: any UpdateRecipeStoring = FileUpdateRecipeStore(),
+        architecture: PackageTargetArchitecture = .current,
         fetchData: @escaping @Sendable (URL) throws -> Data = { try SelfHostedUpdateChecker.defaultFetchData($0) }
     ) {
         self.recipeStore = recipeStore
+        self.architecture = architecture
         self.fetchData = fetchData
         self.probeDownload = { try Self.defaultProbeDownload($0) }
     }
 
     init(
         recipeStore: any UpdateRecipeStoring,
+        architecture: PackageTargetArchitecture = .current,
         fetchData: @escaping @Sendable (URL) throws -> Data,
         probeDownload: @escaping @Sendable (URL) throws -> String
     ) {
         self.recipeStore = recipeStore
+        self.architecture = architecture
         self.fetchData = fetchData
         self.probeDownload = probeDownload
     }
@@ -56,8 +61,11 @@ public struct UpdateRecipeValidationService: Sendable {
     public func validate(
         app: AppRecord,
         recipe: UpdateRecipe,
+        architecture overrideArchitecture: PackageTargetArchitecture? = nil,
         probeDownload shouldProbeDownload: Bool = true
     ) throws -> UpdateRecipeValidationResult {
+        let targetArchitecture = overrideArchitecture ?? architecture
+
         if case .none = recipe.source {
             return UpdateRecipeValidationResult(
                 recipe: recipe,
@@ -70,7 +78,10 @@ public struct UpdateRecipeValidationService: Sendable {
 
         let release: UpdateRecipeRelease?
         do {
-            release = try UpdateRecipeRunner(fetchData: fetchData).latestRelease(using: recipe, for: app)
+            release = try UpdateRecipeRunner(
+                fetchData: fetchData,
+                architecture: targetArchitecture
+            ).latestRelease(using: recipe, for: app)
         } catch {
             return UpdateRecipeValidationResult(
                 recipe: recipe,
@@ -100,13 +111,13 @@ public struct UpdateRecipeValidationService: Sendable {
             )
         }
 
-        if Self.hasArchitectureConflict(packageURL) {
+        if Self.hasArchitectureConflict(packageURL, for: targetArchitecture) {
             return UpdateRecipeValidationResult(
                 recipe: recipe,
                 latestVersion: release.latestVersion,
                 packageURL: packageURL,
                 downloadIsValid: false,
-                downloadValidationMessage: "安装包架构与当前 Mac 不匹配"
+                downloadValidationMessage: "安装包架构与目标架构（\(targetArchitecture.recipeKey)）不匹配"
             )
         }
 
@@ -142,9 +153,9 @@ public struct UpdateRecipeValidationService: Sendable {
         }
     }
 
-    private static func hasArchitectureConflict(_ url: URL) -> Bool {
+    static func hasArchitectureConflict(_ url: URL, for architecture: PackageTargetArchitecture = .current) -> Bool {
         let name = url.lastPathComponent.lowercased()
-        switch PackageTargetArchitecture.current {
+        switch architecture {
         case .appleSilicon:
             return name.contains("x86_64") || name.contains("x64") || name.contains("amd64") || name.contains("intel")
         case .intel:
