@@ -153,6 +153,7 @@ final class AppListViewModel: ObservableObject {
     @Published private(set) var updatingAppName: String?
     @Published private(set) var updatingAppPath: URL?
     @Published private(set) var queuedApps: [AppRecord] = []
+    @Published private(set) var backgroundDownloadText: String?
 
     var hasCachedApps: Bool {
         !apps.isEmpty
@@ -172,7 +173,7 @@ final class AppListViewModel: ObservableObject {
     private let appBundleReader: AppBundleReader
     private let fileManager: FileManager
     private let downloadsDirectory: URL?
-    private let downloadData: @Sendable (URL, @escaping @MainActor (DownloadProgress) async -> Void) async throws -> Data
+    private let customDownloadData: (@Sendable (URL, @escaping @MainActor (DownloadProgress) async -> Void) async throws -> Data)?
     private let revealDownloadedPackage: @MainActor (URL) -> Void
     private let openDownloadedPackage: @MainActor (URL) -> Void
     private let recycleItems: @MainActor @Sendable ([URL]) async -> [URL]
@@ -181,10 +182,32 @@ final class AppListViewModel: ObservableObject {
         let openURL: @MainActor (URL) -> Void
     }
 
+    private enum PreparedPackage: Sendable {
+        case existingPackage(URL)
+        case downloadedPackage(URL)
+    }
+
+    private final class PrefetchedDownload {
+        let app: AppRecord
+        let task: Task<PreparedPackage, Error>
+        var latestProgress: DownloadProgress?
+        var isForeground = false
+        var isCompleted = false
+
+        init(app: AppRecord, task: Task<PreparedPackage, Error>) {
+            self.app = app
+            self.task = task
+        }
+    }
+
+    private static let maxPrefetchedReadyCount = 2
     private var pendingUpdates: [PendingUpdate] = []
     private var activeUpdateApp: AppRecord?
     private var updateWorkerTask: Task<Void, Never>?
     private var currentUpdateItemTask: Task<Bool, Never>?
+    private var prefetchedDownloads: [String: PrefetchedDownload] = [:]
+    private var activePrefetchPath: String?
+    private var isCurrentItemInstalling = false
     private var isCancellingAllUpdates = false
     private var updateBatchCompleted = 0
     private var updateBatchTotal = 0
@@ -206,10 +229,10 @@ final class AppListViewModel: ObservableObject {
         appBundleReader: AppBundleReader = AppBundleReader(),
         fileManager: FileManager = .default,
         downloadsDirectory: URL? = nil,
-        downloadData: @escaping @Sendable (
+        downloadData: (@Sendable (
             URL,
             @escaping @MainActor (DownloadProgress) async -> Void
-        ) async throws -> Data = defaultDownloadData,
+        ) async throws -> Data)? = nil,
         revealDownloadedPackage: @escaping @MainActor (URL) -> Void = { url in
             NSWorkspace.shared.activateFileViewerSelecting([url])
         },
@@ -241,7 +264,7 @@ final class AppListViewModel: ObservableObject {
         self.appBundleReader = appBundleReader
         self.fileManager = fileManager
         self.downloadsDirectory = downloadsDirectory
-        self.downloadData = downloadData
+        self.customDownloadData = downloadData
         self.revealDownloadedPackage = revealDownloadedPackage
         self.openDownloadedPackage = openDownloadedPackage
         self.recycleItems = recycleItems
@@ -714,6 +737,7 @@ final class AppListViewModel: ObservableObject {
     func cancelAllUpdates() {
         pendingUpdates.removeAll()
         queuedApps = []
+        cancelAllPrefetches()
         isCancellingAllUpdates = true
         currentUpdateItemTask?.cancel()
         updateWorkerTask?.cancel()
@@ -721,6 +745,16 @@ final class AppListViewModel: ObservableObject {
             isCancellingAllUpdates = false
             updateQueueSummary = nil
         }
+    }
+
+    private func cancelAllPrefetches() {
+        for entry in prefetchedDownloads.values {
+            entry.task.cancel()
+        }
+        prefetchedDownloads.removeAll()
+        activePrefetchPath = nil
+        isCurrentItemInstalling = false
+        backgroundDownloadText = nil
     }
 
     private func isQueuedOrActive(_ app: AppRecord) -> Bool {
@@ -752,6 +786,10 @@ final class AppListViewModel: ObservableObject {
             position: updateBatchCompleted + 1,
             total: updateBatchTotal
         )
+
+        if isCurrentItemInstalling {
+            startNextPrefetchIfNeeded()
+        }
 
         if let updateWorkerTask {
             return updateWorkerTask
@@ -841,6 +879,7 @@ final class AppListViewModel: ObservableObject {
             errorMessage = "\(failures.count) 个应用未能完成更新：\n" + failures.joined(separator: "\n")
         }
 
+        cancelAllPrefetches()
         updateQueueSummary = nil
         updatingAppName = nil
         updatingAppPath = nil
@@ -920,41 +959,124 @@ final class AppListViewModel: ObservableObject {
         }
     }
 
-    private func downloadPackage(from url: URL, for app: AppRecord) async -> Bool {
-        isUpdatingApp = true
-        updateProgressText = "正在准备下载..."
-        errorMessage = nil
-        downloadFailurePrompt = nil
-        var didDownload = false
-        var downloadedPackageURL: URL?
+    private static func canPrefetchPackage(for app: AppRecord) -> Bool {
+        switch app.installSource {
+        case .manual, .sparkle:
+            return shouldDownloadPackage(for: app)
+        case .homebrewCask, .macAppStore:
+            return false
+        }
+    }
 
-        do {
-            let fileManager = self.fileManager
-            let downloadsDirectory = self.downloadsDirectory
-            let downloadData = self.downloadData
-            let downloadsURL = try await Task.detached(priority: .userInitiated) {
-                try Self.appManDownloadsDirectory(fileManager: fileManager, downloadsDirectory: downloadsDirectory)
-            }.value
-            let existingPackageURL = Self.existingDestinationURL(
-                for: url,
-                in: downloadsURL,
-                fileManager: fileManager
-            )
-            if let existingPackageURL {
-                updateProgressText = "正在打开下载位置..."
-                revealDownloadedPackage(existingPackageURL)
-                didDownload = true
-                updateProgressText = nil
-                isUpdatingApp = false
-                return didDownload
+    private func startNextPrefetchIfNeeded() {
+        guard isCurrentItemInstalling,
+              !isCancellingAllUpdates,
+              activePrefetchPath == nil else {
+            return
+        }
+
+        let readyCount = prefetchedDownloads.values.filter(\.isCompleted).count
+        guard readyCount < Self.maxPrefetchedReadyCount else {
+            return
+        }
+
+        guard let nextItem = pendingUpdates.first(where: { pending in
+            let path = pending.app.path.standardizedFileURL.path
+            return Self.canPrefetchPackage(for: pending.app) && prefetchedDownloads[path] == nil
+        }), let nextURL = nextItem.app.updateURL else {
+            return
+        }
+
+        let nextApp = nextItem.app
+        let appPath = nextApp.path.standardizedFileURL.path
+        activePrefetchPath = appPath
+        backgroundDownloadText = "正在后台下载：\(nextApp.name)..."
+
+        let fileManager = self.fileManager
+        let downloadsDirectory = self.downloadsDirectory
+        let customDownloadData = self.customDownloadData
+        var entryRef: PrefetchedDownload?
+        let task = Task<PreparedPackage, Error> { [weak self] in
+            try await Self.preparePackage(
+                from: nextURL,
+                fileManager: fileManager,
+                downloadsDirectory: downloadsDirectory,
+                customDownloadData: customDownloadData
+            ) { [weak self] progress in
+                guard let self else { return }
+                if let entry = entryRef {
+                    entry.latestProgress = progress
+                    if entry.isForeground {
+                        self.updateProgressText = Self.downloadProgressText(for: progress)
+                        return
+                    }
+                }
+                if self.activePrefetchPath == appPath {
+                    self.backgroundDownloadText = Self.backgroundDownloadProgressText(
+                        appName: nextApp.name,
+                        progress: progress
+                    )
+                }
             }
+        }
+        let entry = PrefetchedDownload(app: nextApp, task: task)
+        entryRef = entry
+        prefetchedDownloads[appPath] = entry
 
-            updateProgressText = "正在下载安装包..."
-            let data = try await downloadData(url) { [weak self] progress in
-                self?.updateProgressText = Self.downloadProgressText(for: progress)
+        Task { @MainActor [weak self] in
+            do {
+                _ = try await task.value
+                guard let self else { return }
+                entry.isCompleted = true
+                if self.activePrefetchPath == appPath {
+                    self.activePrefetchPath = nil
+                    if self.isCurrentItemInstalling {
+                        self.backgroundDownloadText = "后台已就绪：\(nextApp.name)"
+                        self.startNextPrefetchIfNeeded()
+                    } else {
+                        self.backgroundDownloadText = nil
+                    }
+                }
+            } catch {
+                guard let self else { return }
+                if self.prefetchedDownloads[appPath] === entry {
+                    self.prefetchedDownloads.removeValue(forKey: appPath)
+                }
+                if self.activePrefetchPath == appPath {
+                    self.activePrefetchPath = nil
+                    self.backgroundDownloadText = nil
+                    if self.isCurrentItemInstalling && !Self.isCancellation(error) {
+                        self.startNextPrefetchIfNeeded()
+                    }
+                }
             }
+        }
+    }
 
-            updateProgressText = "正在保存安装包..."
+    private nonisolated static func preparePackage(
+        from url: URL,
+        fileManager: FileManager,
+        downloadsDirectory: URL?,
+        customDownloadData: (@Sendable (URL, @escaping @MainActor (DownloadProgress) async -> Void) async throws -> Data)?,
+        onDownloaded: (@MainActor () -> Void)? = nil,
+        reportProgress: @escaping @MainActor (DownloadProgress) async -> Void
+    ) async throws -> PreparedPackage {
+        let downloadsURL = try await Task.detached(priority: .userInitiated) {
+            try Self.appManDownloadsDirectory(fileManager: fileManager, downloadsDirectory: downloadsDirectory)
+        }.value
+        if let existingPackageURL = Self.existingDestinationURL(
+            for: url,
+            in: downloadsURL,
+            fileManager: fileManager
+        ) {
+            return .existingPackage(existingPackageURL)
+        }
+
+        if let customDownloadData {
+            let data = try await customDownloadData(url, reportProgress)
+            if let onDownloaded {
+                await onDownloaded()
+            }
             let destinationURL = try await Task.detached(priority: .userInitiated) {
                 let packageURL = try Self.validatedPackageURL(data: data, sourceURL: url)
                 let destinationURL = Self.uniqueDestinationURL(
@@ -965,7 +1087,95 @@ final class AppListViewModel: ObservableObject {
                 try data.write(to: destinationURL, options: [.atomic])
                 return destinationURL
             }.value
+            return .downloadedPackage(destinationURL)
+        }
+
+        let destinationURL = try await streamDownloadToFile(
+            from: url,
+            into: downloadsURL,
+            fileManager: fileManager,
+            reportProgress: reportProgress
+        )
+        if let onDownloaded {
+            await onDownloaded()
+        }
+        return .downloadedPackage(destinationURL)
+    }
+
+    private func downloadPackage(from url: URL, for app: AppRecord) async -> Bool {
+        isUpdatingApp = true
+        updateProgressText = "正在准备下载..."
+        errorMessage = nil
+        downloadFailurePrompt = nil
+        var didDownload = false
+        var downloadedPackageURL: URL?
+        let appPath = app.path.standardizedFileURL.path
+        defer {
+            isCurrentItemInstalling = false
+            if activePrefetchPath == nil {
+                backgroundDownloadText = nil
+            }
+        }
+
+        do {
+            let prepared: PreparedPackage
+            if let prefetched = prefetchedDownloads.removeValue(forKey: appPath) {
+                prefetched.isForeground = true
+                if activePrefetchPath == appPath {
+                    activePrefetchPath = nil
+                    backgroundDownloadText = nil
+                }
+                if let latestProgress = prefetched.latestProgress {
+                    updateProgressText = Self.downloadProgressText(for: latestProgress)
+                } else if !prefetched.isCompleted {
+                    updateProgressText = "正在下载安装包..."
+                }
+                prepared = try await withTaskCancellationHandler {
+                    try await prefetched.task.value
+                } onCancel: {
+                    prefetched.task.cancel()
+                }
+                isCurrentItemInstalling = true
+                startNextPrefetchIfNeeded()
+            } else {
+                let fileManager = self.fileManager
+                let downloadsDirectory = self.downloadsDirectory
+                let customDownloadData = self.customDownloadData
+                updateProgressText = "正在下载安装包..."
+                prepared = try await Self.preparePackage(
+                    from: url,
+                    fileManager: fileManager,
+                    downloadsDirectory: downloadsDirectory,
+                    customDownloadData: customDownloadData,
+                    onDownloaded: { [weak self] in
+                        guard let self else { return }
+                        self.updateProgressText = "正在保存安装包..."
+                        self.isCurrentItemInstalling = true
+                        self.startNextPrefetchIfNeeded()
+                    },
+                    reportProgress: { [weak self] progress in
+                        self?.updateProgressText = Self.downloadProgressText(for: progress)
+                    }
+                )
+            }
+
+            let destinationURL: URL
+            switch prepared {
+            case let .existingPackage(existingPackageURL):
+                updateProgressText = "正在打开下载位置..."
+                revealDownloadedPackage(existingPackageURL)
+                didDownload = true
+                updateProgressText = nil
+                isUpdatingApp = false
+                return didDownload
+            case let .downloadedPackage(url):
+                destinationURL = url
+            }
             downloadedPackageURL = destinationURL
+            if !isCurrentItemInstalling {
+                isCurrentItemInstalling = true
+                startNextPrefetchIfNeeded()
+            }
 
             if Self.canAutomaticallyInstall(destinationURL) {
                 updateProgressText = destinationURL.pathExtension.lowercased() == "dmg"
@@ -1263,6 +1473,13 @@ final class AppListViewModel: ObservableObject {
         return sourceURL.appendingPathExtension(extensionName)
     }
 
+    nonisolated static func validatedPackageURL(at fileURL: URL, sourceURL: URL) throws -> URL {
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+        let headerData = try handle.read(upToCount: 512) ?? Data()
+        return try validatedPackageURL(data: headerData, sourceURL: sourceURL)
+    }
+
     private func refreshInstalledApp(_ app: AppRecord) throws {
         guard let index = apps.firstIndex(where: { $0.id == app.id && $0.path == app.path }) else {
             return
@@ -1306,6 +1523,15 @@ final class AppListViewModel: ObservableObject {
         return "正在下载安装包...\n总大小 \(formatByteCount(totalBytes))，已下载 \(formatByteCount(progress.bytesReceived)) (\(percentage)%)"
     }
 
+    nonisolated static func backgroundDownloadProgressText(appName: String, progress: DownloadProgress) -> String {
+        guard let totalBytes = progress.totalBytes, totalBytes > 0 else {
+            return "正在后台下载：\(appName)（已下载 \(formatByteCount(progress.bytesReceived))）"
+        }
+
+        let percentage = max(0, min(100, Int((Double(progress.bytesReceived) / Double(totalBytes) * 100).rounded())))
+        return "正在后台下载：\(appName)（\(percentage)%）"
+    }
+
     nonisolated static func checkUpdateProgressText(completed: Int, total: Int) -> String {
         "正在检查更新... (\(completed)/\(total))"
     }
@@ -1314,7 +1540,7 @@ final class AppListViewModel: ObservableObject {
         ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 
-    nonisolated private static func uniqueDestinationURL(
+    nonisolated static func uniqueDestinationURL(
         for sourceURL: URL,
         in directoryURL: URL,
         fileManager: FileManager
@@ -1368,37 +1594,50 @@ final class AppListViewModel: ObservableObject {
     }
 }
 
-private let defaultDownloadData: @Sendable (
-    URL,
-    @escaping @MainActor (DownloadProgress) async -> Void
-) async throws -> Data = { url, reportProgress in
-    try await streamDownloadData(from: url, reportProgress: reportProgress)
-}
-
 private let downloadRetryLimit = 3
+private let downloadRetryDelaysNanoseconds: [UInt64] = [
+    300_000_000,
+    1_000_000_000,
+    2_000_000_000,
+]
+
+func recommendedMultipartPartCount(for totalBytes: Int64) -> Int {
+    if totalBytes < 512 * 1024 {
+        return 1
+    }
+    if totalBytes < 16 * 1024 * 1024 {
+        return 5
+    }
+    return 8
+}
 
 func streamDownloadData(
     from url: URL,
     partialBaseDirectory: URL = partialDownloadsBaseDirectory,
     reportProgress: @escaping @MainActor (DownloadProgress) async -> Void
 ) async throws -> Data {
+    var effectiveURL = url
     do {
-        if let info = try await downloadRangeInfo(for: url), info.totalBytes > 0, info.acceptsRanges {
-            do {
-                return try await multipartDownloadData(
-                    from: url,
-                    info: info,
-                    partialBaseDirectory: partialBaseDirectory,
-                    partCount: 5,
-                    reportProgress: reportProgress
-                )
-            } catch where isDownloadCancellation(error) {
-                throw error
-            } catch where isRangeRejection(error) {
-                // 服务器实际不支持 Range 时清理临时分片，改用单线程。
-            } catch {
-                // 网络错误保留已下载分片，重试或重启 App 后按偏移续传。
-                throw error
+        if let info = try await downloadRangeInfo(for: url) {
+            effectiveURL = info.resolvedURL
+            let partCount = recommendedMultipartPartCount(for: info.totalBytes)
+            if info.totalBytes > 0, info.acceptsRanges, partCount > 1 {
+                do {
+                    return try await multipartDownloadData(
+                        from: url,
+                        info: info,
+                        partialBaseDirectory: partialBaseDirectory,
+                        partCount: partCount,
+                        reportProgress: reportProgress
+                    )
+                } catch where isDownloadCancellation(error) {
+                    throw error
+                } catch where isRangeRejection(error) {
+                    // 服务器实际不支持 Range 时清理临时分片，改用单线程。
+                } catch {
+                    // 网络错误保留已下载分片，重试或重启 App 后按偏移续传。
+                    throw error
+                }
             }
         }
     } catch where isDownloadCancellation(error) {
@@ -1407,7 +1646,76 @@ func streamDownloadData(
         // HEAD 探测失败时直接使用兼容性更好的单线程下载。
     }
 
-    return try await singleDownloadData(from: url, reportProgress: reportProgress)
+    return try await singleDownloadData(from: effectiveURL, reportProgress: reportProgress)
+}
+
+func streamDownloadToFile(
+    from url: URL,
+    into directoryURL: URL,
+    partialBaseDirectory: URL = partialDownloadsBaseDirectory,
+    fileManager: FileManager = .default,
+    reportProgress: @escaping @MainActor (DownloadProgress) async -> Void
+) async throws -> URL {
+    let tempFileURL = directoryURL.appendingPathComponent(
+        ".AppMan-\(UUID().uuidString).download",
+        isDirectory: false
+    )
+    do {
+        var effectiveURL = url
+        var downloadedToTempFile = false
+        do {
+            if let info = try await downloadRangeInfo(for: url) {
+                effectiveURL = info.resolvedURL
+                let partCount = recommendedMultipartPartCount(for: info.totalBytes)
+                if info.totalBytes > 0, info.acceptsRanges, partCount > 1 {
+                    do {
+                        try await multipartDownloadToFile(
+                            from: url,
+                            info: info,
+                            partialBaseDirectory: partialBaseDirectory,
+                            partCount: partCount,
+                            destinationURL: tempFileURL,
+                            fileManager: fileManager,
+                            reportProgress: reportProgress
+                        )
+                        downloadedToTempFile = true
+                    } catch where isDownloadCancellation(error) {
+                        throw error
+                    } catch where isRangeRejection(error) {
+                        // 服务器实际不支持 Range 时清理临时分片，改用单线程。
+                    } catch {
+                        // 网络错误保留已下载分片，重试或重启 App 后按偏移续传。
+                        throw error
+                    }
+                }
+            }
+        } catch where isDownloadCancellation(error) {
+            throw error
+        } catch {
+            // HEAD 探测失败时直接使用兼容性更好的单线程下载。
+        }
+
+        if !downloadedToTempFile {
+            try await singleDownloadToFile(
+                from: effectiveURL,
+                destinationURL: tempFileURL,
+                fileManager: fileManager,
+                reportProgress: reportProgress
+            )
+        }
+
+        let packageURL = try AppListViewModel.validatedPackageURL(at: tempFileURL, sourceURL: url)
+        let destinationURL = AppListViewModel.uniqueDestinationURL(
+            for: packageURL,
+            in: directoryURL,
+            fileManager: fileManager
+        )
+        try fileManager.moveItem(at: tempFileURL, to: destinationURL)
+        return destinationURL
+    } catch {
+        try? fileManager.removeItem(at: tempFileURL)
+        throw error
+    }
 }
 
 private func isRangeRejection(_ error: Error) -> Bool {
@@ -1470,6 +1778,7 @@ func multipartByteRanges(totalBytes: Int64, partCount: Int) -> [DownloadByteRang
 }
 
 private struct DownloadRangeInfo {
+    let resolvedURL: URL
     let totalBytes: Int64
     let acceptsRanges: Bool
     let etag: String?
@@ -1480,12 +1789,13 @@ private func downloadRangeInfo(for url: URL) async throws -> DownloadRangeInfo? 
     var request = URLRequest(url: url)
     request.httpMethod = "HEAD"
     request.timeoutInterval = 20
-    let (_, response) = try await URLSession.shared.data(for: request)
+    let (_, response) = try await DownloadSessionRouter.shared.data(for: request)
     guard let httpResponse = response as? HTTPURLResponse,
           (200...299).contains(httpResponse.statusCode) else {
         return nil
     }
     return DownloadRangeInfo(
+        resolvedURL: response.url ?? url,
         totalBytes: response.expectedContentLength,
         acceptsRanges: httpResponse.value(forHTTPHeaderField: "Accept-Ranges")?
             .lowercased()
@@ -1594,6 +1904,51 @@ struct DownloadPartialStore: @unchecked Sendable {
         return data
     }
 
+    func mergeToFile(partCount: Int, expectedTotalBytes: Int64, destinationURL: URL) throws {
+        let parentURL = destinationURL.deletingLastPathComponent()
+        try fileManager.createDirectory(at: parentURL, withIntermediateDirectories: true)
+        let stagingURL = parentURL.appendingPathComponent(
+            ".\(destinationURL.lastPathComponent).\(UUID().uuidString).merge",
+            isDirectory: false
+        )
+        let copyChunkSize = 1_048_576
+        var totalWritten: Int64 = 0
+
+        do {
+            try Data().write(to: stagingURL)
+            let outputHandle = try FileHandle(forWritingTo: stagingURL)
+            do {
+                for index in 0..<partCount {
+                    let partURL = partURL(index: index)
+                    guard fileManager.fileExists(atPath: partURL.path) else {
+                        throw DownloadPartialStoreError.incompleteParts
+                    }
+                    let inputHandle = try FileHandle(forReadingFrom: partURL)
+                    defer { try? inputHandle.close() }
+                    while let chunk = try inputHandle.read(upToCount: copyChunkSize), !chunk.isEmpty {
+                        try outputHandle.write(contentsOf: chunk)
+                        totalWritten += Int64(chunk.count)
+                    }
+                }
+                try outputHandle.close()
+            } catch {
+                try? outputHandle.close()
+                throw error
+            }
+
+            guard totalWritten == expectedTotalBytes else {
+                throw DownloadPartialStoreError.incompleteParts
+            }
+            if fileManager.fileExists(atPath: destinationURL.path) {
+                try fileManager.removeItem(at: destinationURL)
+            }
+            try fileManager.moveItem(at: stagingURL, to: destinationURL)
+        } catch {
+            try? fileManager.removeItem(at: stagingURL)
+            throw error
+        }
+    }
+
     func removeAll() {
         try? fileManager.removeItem(at: directoryURL)
     }
@@ -1624,10 +1979,13 @@ struct DownloadPartialStore: @unchecked Sendable {
 }
 
 final class DownloadPartWriter: @unchecked Sendable {
+    private static let flushThreshold = 256 * 1024
+
     private let url: URL
     private let fileManager: FileManager
     private let lock = NSLock()
     private var handle: FileHandle?
+    private var buffer = Data()
     private var writeError: Error?
     private var isClosed = false
     private(set) var bytesWritten: Int64 = 0
@@ -1641,6 +1999,7 @@ final class DownloadPartWriter: @unchecked Sendable {
         let handle = try FileHandle(forWritingTo: url)
         bytesWritten = Int64(try handle.seekToEnd())
         self.handle = handle
+        buffer.reserveCapacity(Self.flushThreshold)
     }
 
     @discardableResult
@@ -1650,9 +2009,14 @@ final class DownloadPartWriter: @unchecked Sendable {
         guard !isClosed, writeError == nil, let handle else {
             return false
         }
+        buffer.append(data)
+        bytesWritten += Int64(data.count)
+        guard buffer.count >= Self.flushThreshold else {
+            return true
+        }
         do {
-            try handle.write(contentsOf: data)
-            bytesWritten += Int64(data.count)
+            try handle.write(contentsOf: buffer)
+            buffer.removeAll(keepingCapacity: true)
             return true
         } catch {
             writeError = error
@@ -1663,6 +2027,7 @@ final class DownloadPartWriter: @unchecked Sendable {
     func truncate() throws {
         lock.lock()
         defer { lock.unlock() }
+        buffer.removeAll(keepingCapacity: true)
         try handle?.truncate(atOffset: 0)
         bytesWritten = 0
     }
@@ -1670,15 +2035,29 @@ final class DownloadPartWriter: @unchecked Sendable {
     func close() throws {
         lock.lock()
         let handle = self.handle
+        let pendingBuffer = self.buffer
+        self.buffer.removeAll(keepingCapacity: false)
         self.handle = nil
         isClosed = true
-        let writeError = self.writeError
+        var finalError = self.writeError
         lock.unlock()
 
-        try? handle?.synchronize()
-        try handle?.close()
-        if let writeError {
-            throw writeError
+        if finalError == nil, !pendingBuffer.isEmpty, let handle {
+            do {
+                try handle.write(contentsOf: pendingBuffer)
+            } catch {
+                finalError = error
+            }
+        }
+        do {
+            try handle?.close()
+        } catch {
+            if finalError == nil {
+                finalError = error
+            }
+        }
+        if let finalError {
+            throw finalError
         }
     }
 }
@@ -1691,30 +2070,23 @@ private var partialDownloadsBaseDirectory: URL {
         .appendingPathComponent(".partial", isDirectory: true)
 }
 
-private func multipartDownloadData(
+private func downloadMultipartParts(
     from url: URL,
     info: DownloadRangeInfo,
     partialBaseDirectory: URL,
     partCount: Int,
+    fileManager: FileManager = .default,
     reportProgress: @escaping @MainActor (DownloadProgress) async -> Void
-) async throws -> Data {
+) async throws -> (store: DownloadPartialStore, partCount: Int) {
     let totalBytes = info.totalBytes
-    guard totalBytes <= Int64(Int.max) else {
-        throw MultipartDownloadError.fileTooLarge
-    }
-
     let ranges = multipartByteRanges(totalBytes: totalBytes, partCount: partCount)
-    guard ranges.count > 1 else {
-        return try await singleDownloadData(from: url, reportProgress: reportProgress)
-    }
-
     let store = DownloadPartialStore(
         baseDirectory: partialBaseDirectory,
         url: url,
         totalBytes: totalBytes,
         etag: info.etag,
         lastModified: info.lastModified,
-        fileManager: .default
+        fileManager: fileManager
     )
     try store.prepare()
 
@@ -1735,7 +2107,8 @@ private func multipartDownloadData(
                     try await downloadPart(
                         index: index,
                         range: range,
-                        url: url,
+                        primaryURL: info.resolvedURL,
+                        fallbackURL: url,
                         totalBytes: totalBytes,
                         store: store,
                         progress: progress
@@ -1754,9 +2127,36 @@ private func multipartDownloadData(
     }
 
     progress.stop()
+    return (store, ranges.count)
+}
+
+private func multipartDownloadData(
+    from url: URL,
+    info: DownloadRangeInfo,
+    partialBaseDirectory: URL,
+    partCount: Int,
+    reportProgress: @escaping @MainActor (DownloadProgress) async -> Void
+) async throws -> Data {
+    let totalBytes = info.totalBytes
+    guard totalBytes <= Int64(Int.max) else {
+        throw MultipartDownloadError.fileTooLarge
+    }
+
+    let ranges = multipartByteRanges(totalBytes: totalBytes, partCount: partCount)
+    guard ranges.count > 1 else {
+        return try await singleDownloadData(from: info.resolvedURL, reportProgress: reportProgress)
+    }
+
+    let (store, actualPartCount) = try await downloadMultipartParts(
+        from: url,
+        info: info,
+        partialBaseDirectory: partialBaseDirectory,
+        partCount: partCount,
+        reportProgress: reportProgress
+    )
     let data: Data
     do {
-        data = try store.mergedData(partCount: ranges.count, expectedTotalBytes: totalBytes)
+        data = try store.mergedData(partCount: actualPartCount, expectedTotalBytes: totalBytes)
     } catch {
         throw MultipartDownloadError.incorrectPartLength
     }
@@ -1765,10 +2165,42 @@ private func multipartDownloadData(
     return data
 }
 
+private func multipartDownloadToFile(
+    from url: URL,
+    info: DownloadRangeInfo,
+    partialBaseDirectory: URL,
+    partCount: Int,
+    destinationURL: URL,
+    fileManager: FileManager,
+    reportProgress: @escaping @MainActor (DownloadProgress) async -> Void
+) async throws {
+    let totalBytes = info.totalBytes
+    let (store, actualPartCount) = try await downloadMultipartParts(
+        from: url,
+        info: info,
+        partialBaseDirectory: partialBaseDirectory,
+        partCount: partCount,
+        fileManager: fileManager,
+        reportProgress: reportProgress
+    )
+    do {
+        try store.mergeToFile(
+            partCount: actualPartCount,
+            expectedTotalBytes: totalBytes,
+            destinationURL: destinationURL
+        )
+    } catch {
+        throw MultipartDownloadError.incorrectPartLength
+    }
+    store.removeAll()
+    await reportProgress(DownloadProgress(bytesReceived: totalBytes, totalBytes: totalBytes))
+}
+
 private func downloadPart(
     index: Int,
     range: DownloadByteRange,
-    url: URL,
+    primaryURL: URL,
+    fallbackURL: URL,
     totalBytes: Int64,
     store: DownloadPartialStore,
     progress: MultipartDownloadProgress
@@ -1793,11 +2225,12 @@ private func downloadPart(
             return
         }
 
+        let requestURL = attempt == 0 ? primaryURL : fallbackURL
         do {
             try await downloadPartAttempt(
                 index: index,
                 range: remainingRange,
-                url: url,
+                url: requestURL,
                 totalBytes: totalBytes,
                 store: store,
                 progress: progress
@@ -1815,7 +2248,8 @@ private func downloadPart(
             guard attempt <= downloadRetryLimit else {
                 throw error
             }
-            try await Task.sleep(nanoseconds: UInt64(1 << (attempt - 1)) * 1_000_000_000)
+            let delayIndex = min(attempt - 1, downloadRetryDelaysNanoseconds.count - 1)
+            try await Task.sleep(nanoseconds: downloadRetryDelaysNanoseconds[delayIndex])
         }
     }
 }
@@ -1878,6 +2312,41 @@ private func singleDownloadData(
     return response.data
 }
 
+private func singleDownloadToFile(
+    from url: URL,
+    destinationURL: URL,
+    fileManager: FileManager,
+    reportProgress: @escaping @MainActor (DownloadProgress) async -> Void
+) async throws {
+    let progress = SingleDownloadProgress(reportProgress: reportProgress)
+    let writer = try DownloadPartWriter(url: destinationURL, fileManager: fileManager)
+    let response: CollectedDownloadData
+    do {
+        response = try await collectDownloadData(
+            request: URLRequest(url: url),
+            collectsData: false
+        ) { chunk in
+            if writer.append(chunk) {
+                progress.add(Int64(chunk.count))
+            }
+        } onResponse: { totalBytes in
+            progress.setTotalBytes(totalBytes)
+        }
+        try writer.close()
+    } catch {
+        progress.stop()
+        try? writer.close()
+        throw error
+    }
+    progress.stop()
+    await reportProgress(DownloadProgress(
+        bytesReceived: response.bytesReceived,
+        totalBytes: response.response.expectedContentLength > 0
+            ? response.response.expectedContentLength
+            : nil
+    ))
+}
+
 private struct CollectedDownloadData: Sendable {
     let data: Data
     let response: URLResponse
@@ -1929,14 +2398,95 @@ private func validateRangeResponseBody(
     }
 }
 
-private final class StreamingDataDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+private final class DownloadSessionRouter: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    static let shared = DownloadSessionRouter()
+
+    private let lock = NSLock()
+    private var handlers: [Int: StreamingDataDownload] = [:]
+    private let delegateQueue: OperationQueue
+    private lazy var session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.timeoutIntervalForRequest = 60
+        configuration.timeoutIntervalForResource = 3600
+        configuration.httpMaximumConnectionsPerHost = 12
+        configuration.httpShouldUsePipelining = true
+        configuration.waitsForConnectivity = true
+        return URLSession(
+            configuration: configuration,
+            delegate: self,
+            delegateQueue: delegateQueue
+        )
+    }()
+
+    override private init() {
+        let queue = OperationQueue()
+        queue.name = "AppMan.DownloadSessionRouter"
+        queue.maxConcurrentOperationCount = 1
+        queue.qualityOfService = .userInitiated
+        delegateQueue = queue
+        super.init()
+    }
+
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        try await session.data(for: request)
+    }
+
+    func makeDataTask(
+        for request: URLRequest,
+        handler: StreamingDataDownload
+    ) -> URLSessionDataTask {
+        let task = session.dataTask(with: request)
+        lock.lock()
+        handlers[task.taskIdentifier] = handler
+        lock.unlock()
+        return task
+    }
+
+    private func handler(for task: URLSessionTask) -> StreamingDataDownload? {
+        lock.lock()
+        defer { lock.unlock() }
+        return handlers[task.taskIdentifier]
+    }
+
+    private func removeHandler(for task: URLSessionTask) -> StreamingDataDownload? {
+        lock.lock()
+        defer { lock.unlock() }
+        return handlers.removeValue(forKey: task.taskIdentifier)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let handler = handler(for: dataTask) else {
+            completionHandler(.cancel)
+            return
+        }
+        handler.handleResponse(response, completionHandler: completionHandler)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
+        handler(for: dataTask)?.handleData(chunk)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        removeHandler(for: task)?.handleCompletion(error: error)
+    }
+}
+
+private final class StreamingDataDownload: @unchecked Sendable {
     private let collectsData: Bool
     private let validateResponse: @Sendable (URLResponse) throws -> Void
     private let onData: @Sendable (Data) -> Void
     private let onResponse: @Sendable (Int64?) -> Void
     private let lock = NSLock()
     private var continuation: CheckedContinuation<CollectedDownloadData, Error>?
-    private var session: URLSession?
     private var task: URLSessionDataTask?
     private var data = Data()
     private var bytesReceived: Int64 = 0
@@ -1958,23 +2508,10 @@ private final class StreamingDataDownload: NSObject, URLSessionDataDelegate, @un
 
     func start(request: URLRequest) async throws -> CollectedDownloadData {
         try await withCheckedThrowingContinuation { continuation in
-            let delegateQueue = OperationQueue()
-            delegateQueue.maxConcurrentOperationCount = 1
-            let configuration = URLSessionConfiguration.default
-            configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-            configuration.timeoutIntervalForRequest = 60
-            configuration.timeoutIntervalForResource = 3600
-            configuration.waitsForConnectivity = true
-            let session = URLSession(
-                configuration: configuration,
-                delegate: self,
-                delegateQueue: delegateQueue
-            )
-            let task = session.dataTask(with: request)
+            let task = DownloadSessionRouter.shared.makeDataTask(for: request, handler: self)
 
             lock.lock()
             self.continuation = continuation
-            self.session = session
             self.task = task
             let shouldCancel = isCancelled
             lock.unlock()
@@ -1995,10 +2532,8 @@ private final class StreamingDataDownload: NSObject, URLSessionDataDelegate, @un
         task?.cancel()
     }
 
-    func urlSession(
-        _ session: URLSession,
-        dataTask: URLSessionDataTask,
-        didReceive response: URLResponse,
+    func handleResponse(
+        _ response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
         do {
@@ -2013,12 +2548,17 @@ private final class StreamingDataDownload: NSObject, URLSessionDataDelegate, @un
 
         lock.lock()
         self.response = response
+        if collectsData,
+           response.expectedContentLength > 0,
+           response.expectedContentLength <= 256 * 1024 * 1024 {
+            data.reserveCapacity(Int(response.expectedContentLength))
+        }
         lock.unlock()
         onResponse(response.expectedContentLength > 0 ? response.expectedContentLength : nil)
         completionHandler(.allow)
     }
 
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
+    func handleData(_ chunk: Data) {
         lock.lock()
         if collectsData {
             data.append(chunk)
@@ -2028,19 +2568,17 @@ private final class StreamingDataDownload: NSObject, URLSessionDataDelegate, @un
         onData(chunk)
     }
 
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    func handleCompletion(error: Error?) {
         lock.lock()
         let continuation = self.continuation
         self.continuation = nil
         self.task = nil
-        self.session = nil
         let resultData = data
         let response = self.response
         let responseError = self.responseError
         let bytesReceived = self.bytesReceived
         lock.unlock()
 
-        session.finishTasksAndInvalidate()
         if let responseError {
             continuation?.resume(throwing: responseError)
             return
@@ -2061,12 +2599,15 @@ private final class StreamingDataDownload: NSObject, URLSessionDataDelegate, @un
     }
 }
 
+private let downloadProgressThrottleInterval: CFAbsoluteTime = 0.08
+
 private final class MultipartDownloadProgress: @unchecked Sendable {
     private let totalBytes: Int64
     private let reportProgress: @MainActor (DownloadProgress) async -> Void
     private let lock = NSLock()
     private var bytesReceived: Int64
-    private var lastReportedBytes: Int64
+    private var hasReported = false
+    private var lastReportTime: CFAbsoluteTime = 0
     private var isActive = true
 
     init(
@@ -2077,10 +2618,10 @@ private final class MultipartDownloadProgress: @unchecked Sendable {
         self.totalBytes = totalBytes
         self.reportProgress = reportProgress
         bytesReceived = initialBytes
-        lastReportedBytes = initialBytes
     }
 
     func add(_ count: Int64) {
+        let now = CFAbsoluteTimeGetCurrent()
         lock.lock()
         guard isActive else {
             lock.unlock()
@@ -2088,11 +2629,12 @@ private final class MultipartDownloadProgress: @unchecked Sendable {
         }
         bytesReceived += count
         let progress = DownloadProgress(bytesReceived: bytesReceived, totalBytes: totalBytes)
-        let shouldReport = lastReportedBytes == 0
-            || bytesReceived - lastReportedBytes >= 262_144
+        let shouldReport = !hasReported
+            || (now - lastReportTime) >= downloadProgressThrottleInterval
             || bytesReceived == totalBytes
         if shouldReport {
-            lastReportedBytes = bytesReceived
+            hasReported = true
+            lastReportTime = now
         }
         lock.unlock()
 
@@ -2124,7 +2666,8 @@ private final class SingleDownloadProgress: @unchecked Sendable {
     private let lock = NSLock()
     private var bytesReceived: Int64 = 0
     private var totalBytes: Int64?
-    private var lastReportedBytes: Int64 = 0
+    private var hasReported = false
+    private var lastReportTime: CFAbsoluteTime = 0
     private var isActive = true
 
     init(reportProgress: @escaping @MainActor (DownloadProgress) async -> Void) {
@@ -2138,6 +2681,7 @@ private final class SingleDownloadProgress: @unchecked Sendable {
     }
 
     func add(_ count: Int64) {
+        let now = CFAbsoluteTimeGetCurrent()
         lock.lock()
         guard isActive else {
             lock.unlock()
@@ -2145,11 +2689,12 @@ private final class SingleDownloadProgress: @unchecked Sendable {
         }
         bytesReceived += count
         let progress = DownloadProgress(bytesReceived: bytesReceived, totalBytes: totalBytes)
-        let shouldReport = lastReportedBytes == 0
-            || bytesReceived - lastReportedBytes >= 262_144
+        let shouldReport = !hasReported
+            || (now - lastReportTime) >= downloadProgressThrottleInterval
             || bytesReceived == totalBytes
         if shouldReport {
-            lastReportedBytes = bytesReceived
+            hasReported = true
+            lastReportTime = now
         }
         lock.unlock()
 

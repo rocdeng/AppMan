@@ -132,6 +132,32 @@ final class DownloadPartialStoreTests: XCTestCase {
 
         XCTAssertFalse(fileManager.fileExists(atPath: store.directoryURL.path))
     }
+
+    func testMergeToFileJoinsPartsInIndexOrder() throws {
+        let store = makeStore(totalBytes: 6)
+        try store.prepare()
+        try store.append(Data([0, 1]), toPart: 0)
+        try store.append(Data([2, 3]), toPart: 1)
+        try store.append(Data([4, 5]), toPart: 2)
+
+        let destinationURL = baseURL.appendingPathComponent("merged.zip")
+        try store.mergeToFile(partCount: 3, expectedTotalBytes: 6, destinationURL: destinationURL)
+
+        XCTAssertEqual(try Data(contentsOf: destinationURL), Data([0, 1, 2, 3, 4, 5]))
+    }
+
+    func testBufferedPartWriterFlushesAcrossThreshold() throws {
+        let store = makeStore(totalBytes: 600_000)
+        try store.prepare()
+        let writer = try store.makeWriter(index: 0)
+        let chunk = Data(repeating: 0x5A, count: 100_000)
+        for _ in 0..<6 {
+            XCTAssertTrue(writer.append(chunk))
+        }
+        try writer.close()
+
+        XCTAssertEqual(store.partLength(index: 0), 600_000)
+    }
 }
 
 final class DownloadResumeRangeTests: XCTestCase {

@@ -152,6 +152,7 @@ struct AppListView: View {
             if viewModel.isScanning || viewModel.isCheckingUpdates || viewModel.isUpdatingApp || viewModel.isUninstalling {
                 ProgressOverlay(
                     text: progressText,
+                    backgroundDownloadText: viewModel.backgroundDownloadText,
                     appName: viewModel.updatingAppName,
                     appPath: viewModel.updatingAppPath,
                     queueSummary: viewModel.updateQueueSummary,
@@ -709,14 +710,21 @@ private extension View {
 
 private struct ProgressOverlay: View {
     let text: String
+    let backgroundDownloadText: String?
     let appName: String?
     let appPath: URL?
     let queueSummary: UpdateQueueSummary?
     let queuedApps: [AppRecord]
     let cancel: () -> Void
 
+    private static let maxVisibleQueuedIcons = 6
+
     private var visibleQueuedApps: [AppRecord] {
-        queuedApps
+        Array(queuedApps.prefix(Self.maxVisibleQueuedIcons))
+    }
+
+    private var overflowQueuedCount: Int {
+        max(0, queuedApps.count - visibleQueuedApps.count)
     }
 
     var body: some View {
@@ -757,6 +765,14 @@ private struct ProgressOverlay: View {
                     .multilineTextAlignment(.center)
                     .monospacedDigit()
                     .fixedSize(horizontal: false, vertical: true)
+                if let backgroundDownloadText {
+                    Text(backgroundDownloadText)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                        .multilineTextAlignment(.center)
+                        .monospacedDigit()
+                        .lineLimit(2)
+                }
             }
             .frame(minWidth: 300, maxWidth: 380)
             .padding(22)
@@ -768,23 +784,22 @@ private struct ProgressOverlay: View {
     }
 
     private var queuedIconStack: some View {
-        HStack(spacing: -7) {
-            ForEach(Array(visibleQueuedApps.indices), id: \.self) { index in
-                Image(nsImage: NSWorkspace.shared.icon(forFile: visibleQueuedApps[index].path.path))
+        HStack(spacing: 6) {
+            ForEach(visibleQueuedApps) { app in
+                Image(nsImage: NSWorkspace.shared.icon(forFile: app.path.path))
                     .resizable()
                     .interpolation(.high)
-                    .frame(width: 22, height: 22)
-                    .background(Color(nsColor: .windowBackgroundColor))
-                    .clipShape(RoundedRectangle(cornerRadius: 5))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 5)
-                            .strokeBorder(
-                                Color.primary.opacity(0.22),
-                                lineWidth: 1.5
-                            )
-                            .allowsHitTesting(false)
-                    )
-                    .zIndex(Double(visibleQueuedApps.count - index))
+                    .frame(width: 24, height: 24)
+                    .shadow(color: .black.opacity(0.10), radius: 2, y: 1)
+            }
+            if overflowQueuedCount > 0 {
+                Text("+\(overflowQueuedCount)")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(.quaternary))
             }
         }
     }

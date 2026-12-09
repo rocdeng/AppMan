@@ -98,6 +98,7 @@ final class AppListViewModelTests: XCTestCase {
 
         await gate.finish("QueueA")
         await gate.waitForStart("QueueB")
+        await waitUntil { viewModel.updatingAppName == "QueueB" }
         XCTAssertEqual(viewModel.updateQueueSummary, UpdateQueueSummary(position: 2, total: 2))
         XCTAssertEqual(viewModel.updatingAppName, "QueueB")
         XCTAssertEqual(viewModel.updatingAppPath, appB.path)
@@ -225,6 +226,7 @@ final class AppListViewModelTests: XCTestCase {
 
         await gate.finish("QueueA")
         await gate.waitForStart("QueueB")
+        await waitUntil { viewModel.updatingAppName == "QueueB" }
         XCTAssertEqual(viewModel.updateQueueSummary, UpdateQueueSummary(position: 2, total: 2))
 
         await gate.finish("QueueB")
@@ -232,6 +234,115 @@ final class AppListViewModelTests: XCTestCase {
 
         let startedOrder = await gate.startedOrder()
         XCTAssertEqual(startedOrder, ["QueueA", "QueueB"])
+        XCTAssertNil(viewModel.updateQueueSummary)
+    }
+
+    func testRecommendedMultipartPartCountScalesWithFileSize() {
+        XCTAssertEqual(recommendedMultipartPartCount(for: 128 * 1024), 1)
+        XCTAssertEqual(recommendedMultipartPartCount(for: 512 * 1024), 5)
+        XCTAssertEqual(recommendedMultipartPartCount(for: 2 * 1024 * 1024), 5)
+        XCTAssertEqual(recommendedMultipartPartCount(for: 16 * 1024 * 1024), 8)
+        XCTAssertEqual(recommendedMultipartPartCount(for: 200 * 1024 * 1024), 8)
+    }
+
+    @MainActor
+    func testNextQueuedAppStartsDownloadingWhileCurrentAppInstalls() async throws {
+        let temporaryDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
+
+        let appA = makeQueuedApp("PipeA")
+        let appB = makeQueuedApp("PipeB")
+        let downloadGate = DownloadGate()
+        let installEntered = DispatchSemaphore(value: 0)
+        let allowInstallFinish = DispatchSemaphore(value: 0)
+
+        let installer = StubDownloadedAppInstaller(result: .requiresManualInstallation) { _, app in
+            if app.name == "PipeA" {
+                installEntered.signal()
+                allowInstallFinish.wait()
+            }
+        }
+        let viewModel = AppListViewModel(
+            downloadedAppInstaller: installer,
+            fileManager: .default,
+            downloadsDirectory: temporaryDirectory,
+            downloadData: { url, reportProgress in
+                let name = url.deletingPathExtension().lastPathComponent
+                await downloadGate.markStarted(name)
+                await reportProgress(DownloadProgress(bytesReceived: 512, totalBytes: 1024))
+                try await downloadGate.waitForFinish(name)
+                return Data("package".utf8)
+            },
+            openDownloadedPackage: { _ in }
+        )
+        viewModel.replaceAppsForTesting([appA, appB])
+
+        let updateTask = Task { await viewModel.updateAll { _ in } }
+        await downloadGate.waitForStart("PipeA")
+        await downloadGate.finish("PipeA")
+
+        // 等待 PipeA 进入安装阶段，并验证 PipeB 已在后台开始下载。
+        await Task.detached { installEntered.wait() }.value
+        await downloadGate.waitForStart("PipeB")
+        XCTAssertEqual(viewModel.updatingAppName, "PipeA")
+        await waitUntil { viewModel.backgroundDownloadText?.contains("PipeB") == true }
+        XCTAssertTrue(viewModel.backgroundDownloadText?.contains("PipeB") == true)
+
+        // 后台下载在 PipeA 安装期间即可完成。
+        await downloadGate.finish("PipeB")
+        allowInstallFinish.signal()
+        await updateTask.value
+
+        let startedOrder = await downloadGate.startedOrder()
+        XCTAssertEqual(startedOrder, ["PipeA", "PipeB"])
+        XCTAssertNil(viewModel.backgroundDownloadText)
+        XCTAssertNil(viewModel.updateQueueSummary)
+    }
+
+    @MainActor
+    func testCancelAllUpdatesCancelsInFlightBackgroundPrefetch() async throws {
+        let temporaryDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
+
+        let appA = makeQueuedApp("PipeA")
+        let appB = makeQueuedApp("PipeB")
+        let downloadGate = DownloadGate()
+        let installEntered = DispatchSemaphore(value: 0)
+        let allowInstallFinish = DispatchSemaphore(value: 0)
+
+        let installer = StubDownloadedAppInstaller(result: .requiresManualInstallation) { _, app in
+            if app.name == "PipeA" {
+                installEntered.signal()
+                allowInstallFinish.wait()
+            }
+        }
+        let viewModel = AppListViewModel(
+            downloadedAppInstaller: installer,
+            fileManager: .default,
+            downloadsDirectory: temporaryDirectory,
+            downloadData: { url, _ in
+                let name = url.deletingPathExtension().lastPathComponent
+                await downloadGate.markStarted(name)
+                try await downloadGate.waitForFinish(name)
+                return Data("package".utf8)
+            },
+            openDownloadedPackage: { _ in }
+        )
+        viewModel.replaceAppsForTesting([appA, appB])
+
+        let updateTask = Task { await viewModel.updateAll { _ in } }
+        await downloadGate.waitForStart("PipeA")
+        await downloadGate.finish("PipeA")
+        await Task.detached { installEntered.wait() }.value
+        await downloadGate.waitForStart("PipeB")
+
+        viewModel.cancelAllUpdates()
+        allowInstallFinish.signal()
+        await updateTask.value
+
+        XCTAssertNil(viewModel.backgroundDownloadText)
         XCTAssertNil(viewModel.updateQueueSummary)
     }
 
