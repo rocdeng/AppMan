@@ -41,7 +41,9 @@ final class UninstallCandidateFinderTests: XCTestCase {
             [appURL, supportURL, cacheURL, prefsURL, downloadURL].map { $0.standardizedFileURL.path }
         )
         XCTAssertEqual(candidates.map(\.kind), [.application, .applicationSupport, .cache, .preferences, .installer])
-        XCTAssertEqual(candidates.map(\.sizeBytes), [7, 11, 13, 17, 19])
+        for (candidate, logicalSize) in zip(candidates, [7, 11, 13, 17, 19] as [Int64]) {
+            XCTAssertGreaterThanOrEqual(candidate.sizeBytes, logicalSize)
+        }
     }
 
     func testSkipsMissingAndUnrelatedPaths() throws {
@@ -380,6 +382,76 @@ final class UninstallCandidateFinderTests: XCTestCase {
         XCTAssertTrue(candidatePaths.contains(doubaoCacheURL.standardizedFileURL.path))
         XCTAssertFalse(candidatePaths.contains(workSupportURL.standardizedFileURL.path))
         XCTAssertFalse(candidatePaths.contains(workCacheURL.standardizedFileURL.path))
+    }
+
+    func testFindsApplicationGroupsInScriptsAndGroupContainersAndLeavesGroupUnselectedByDefault() throws {
+        let root = try makeTemporaryDirectory()
+        let appURL = root.appendingPathComponent("Applications/Docker.app", isDirectory: true)
+        let groupScriptURL = root.appendingPathComponent("Library/Application Scripts/group.com.docker", isDirectory: true)
+        let groupContainerURL = root.appendingPathComponent("Library/Group Containers/group.com.docker", isDirectory: true)
+        let containerURL = root.appendingPathComponent("Library/Containers/com.docker.docker", isDirectory: true)
+        for url in [appURL, groupScriptURL, groupContainerURL, containerURL] {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        }
+
+        let app = AppRecord(
+            id: "docker",
+            name: "Docker",
+            bundleIdentifier: "com.docker.docker",
+            shortVersion: nil,
+            buildVersion: nil,
+            path: appURL,
+            sizeBytes: 0
+        )
+        let finder = UninstallCandidateFinder(
+            libraryDirectory: root.appendingPathComponent("Library", isDirectory: true),
+            downloadsDirectory: nil,
+            applicationGroupsProvider: { url in
+                url.standardizedFileURL == appURL.standardizedFileURL ? ["group.com.docker"] : []
+            }
+        )
+
+        let candidates = try finder.findCandidates(for: app)
+        let candidatesByPath = Dictionary(uniqueKeysWithValues: candidates.map { ($0.url.standardizedFileURL.path, $0) })
+
+        XCTAssertEqual(candidatesByPath[groupScriptURL.standardizedFileURL.path]?.kind, .applicationScript)
+        XCTAssertEqual(candidatesByPath[groupScriptURL.standardizedFileURL.path]?.isSelectedByDefault, true)
+        XCTAssertEqual(candidatesByPath[groupContainerURL.standardizedFileURL.path]?.kind, .groupContainer)
+        XCTAssertEqual(candidatesByPath[groupContainerURL.standardizedFileURL.path]?.isSelectedByDefault, false)
+        XCTAssertEqual(candidatesByPath[containerURL.standardizedFileURL.path]?.isSelectedByDefault, true)
+    }
+
+    func testUsesAllocatedDiskSizeForSparseFiles() throws {
+        let root = try makeTemporaryDirectory()
+        let appURL = root.appendingPathComponent("Applications/Docker.app", isDirectory: true)
+        let containerURL = root.appendingPathComponent("Library/Containers/com.docker.docker", isDirectory: true)
+        try FileManager.default.createDirectory(at: appURL, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: containerURL, withIntermediateDirectories: true)
+
+        let sparseFileURL = containerURL.appendingPathComponent("Docker.raw")
+        FileManager.default.createFile(atPath: sparseFileURL.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: sparseFileURL)
+        try handle.truncate(atOffset: 100 * 1024 * 1024)
+        try handle.close()
+
+        let app = AppRecord(
+            id: "docker",
+            name: "Docker",
+            bundleIdentifier: "com.docker.docker",
+            shortVersion: nil,
+            buildVersion: nil,
+            path: appURL,
+            sizeBytes: 0
+        )
+        let finder = UninstallCandidateFinder(
+            libraryDirectory: root.appendingPathComponent("Library", isDirectory: true),
+            downloadsDirectory: nil,
+            applicationGroupsProvider: { _ in [] }
+        )
+
+        let candidates = try finder.findCandidates(for: app)
+        let containerCandidate = try XCTUnwrap(candidates.first { $0.kind == .container })
+        XCTAssertLessThan(containerCandidate.sizeBytes, 1_048_576)
     }
 
     private func makeTemporaryDirectory() throws -> URL {

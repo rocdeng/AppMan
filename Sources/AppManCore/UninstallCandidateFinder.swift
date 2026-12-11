@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 public struct UninstallCandidate: Identifiable, Equatable, Sendable {
     public let id: String
@@ -7,6 +8,10 @@ public struct UninstallCandidate: Identifiable, Equatable, Sendable {
     public let kind: UninstallCandidateKind
     public let sizeBytes: Int64
     public let isRequired: Bool
+
+    public var isSelectedByDefault: Bool {
+        kind != .groupContainer
+    }
 
     public init(
         url: URL,
@@ -74,10 +79,14 @@ public enum UninstallCandidateKind: String, Equatable, Sendable {
 public struct UninstallCandidateFinder: Sendable {
     private let libraryDirectory: URL
     private let downloadsDirectory: URL?
+    private let applicationGroupsProvider: @Sendable (URL) -> [String]
 
     public init(
         libraryDirectory: URL? = nil,
-        downloadsDirectory: URL? = nil
+        downloadsDirectory: URL? = nil,
+        applicationGroupsProvider: @escaping @Sendable (URL) -> [String] = {
+            UninstallCandidateFinder.readApplicationGroupIdentifiers(for: $0)
+        }
     ) {
         let fileManager = FileManager.default
         self.libraryDirectory = libraryDirectory
@@ -85,13 +94,18 @@ public struct UninstallCandidateFinder: Sendable {
             ?? fileManager.homeDirectoryForCurrentUser.appendingPathComponent("Library", isDirectory: true)
         self.downloadsDirectory = downloadsDirectory
             ?? fileManager.urls(for: .downloadsDirectory, in: .userDomainMask).first
+        self.applicationGroupsProvider = applicationGroupsProvider
     }
 
     public func findCandidates(for app: AppRecord) throws -> [UninstallCandidate] {
         let names = searchNames(for: app)
         let bundleIdentifier = app.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let bundleIdentifiers = relatedBundleIdentifiers(for: app.path, mainBundleIdentifier: bundleIdentifier)
+        let bundleMetadata = relatedBundleMetadata(for: app.path, mainBundleIdentifier: bundleIdentifier)
+        let bundleIdentifiers = bundleMetadata.bundleIdentifiers
+        let applicationGroups = bundleMetadata.applicationGroups
         let matchingNames = names + bundleIdentifiers + vendorNames(for: bundleIdentifier)
+        let scriptIdentifiers = Array(Set(bundleIdentifiers + applicationGroups)).sorted()
+        let groupIdentifiers = Array(Set(bundleIdentifiers + applicationGroups)).sorted()
         var candidates: [UninstallCandidate] = []
         var seenPaths = Set<String>()
 
@@ -131,10 +145,10 @@ public struct UninstallCandidateFinder: Sendable {
             candidates: &candidates,
             seenPaths: &seenPaths
         )
-        for bundleIdentifier in bundleIdentifiers {
+        for identifier in scriptIdentifiers {
             appendCandidate(
-                at: libraryDirectory.appendingPathComponent("Application Scripts/\(bundleIdentifier)", isDirectory: true),
-                name: bundleIdentifier,
+                at: libraryDirectory.appendingPathComponent("Application Scripts/\(identifier)", isDirectory: true),
+                name: identifier,
                 kind: .applicationScript,
                 candidates: &candidates,
                 seenPaths: &seenPaths
@@ -147,9 +161,18 @@ public struct UninstallCandidateFinder: Sendable {
             candidates: &candidates,
             seenPaths: &seenPaths
         )
+        for groupIdentifier in applicationGroups {
+            appendCandidate(
+                at: libraryDirectory.appendingPathComponent("Group Containers/\(groupIdentifier)", isDirectory: true),
+                name: groupIdentifier,
+                kind: .groupContainer,
+                candidates: &candidates,
+                seenPaths: &seenPaths
+            )
+        }
         appendMatchingChildren(
             in: libraryDirectory.appendingPathComponent("Group Containers", isDirectory: true),
-            matching: bundleIdentifiers,
+            matching: groupIdentifiers,
             kind: .groupContainer,
             candidates: &candidates,
             seenPaths: &seenPaths
@@ -211,13 +234,17 @@ public struct UninstallCandidateFinder: Sendable {
         return vendorName.count >= 4 ? [vendorName] : []
     }
 
-    private func relatedBundleIdentifiers(
+    private func relatedBundleMetadata(
         for appURL: URL,
         mainBundleIdentifier: String?
-    ) -> [String] {
+    ) -> (bundleIdentifiers: [String], applicationGroups: [String]) {
         var identifiers = Set<String>()
+        var groups = Set<String>()
         if let mainBundleIdentifier, !mainBundleIdentifier.isEmpty {
             identifiers.insert(mainBundleIdentifier)
+        }
+        for group in applicationGroupsProvider(appURL) {
+            groups.insert(group)
         }
 
         guard let enumerator = FileManager.default.enumerator(
@@ -225,20 +252,49 @@ public struct UninstallCandidateFinder: Sendable {
             includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
         ) else {
-            return identifiers.sorted()
+            return (identifiers.sorted(), groups.sorted())
         }
 
         for case let url as URL in enumerator {
             let pathExtension = url.pathExtension.localizedLowercase
-            guard pathExtension == "app" || pathExtension == "appex",
-                  let bundleIdentifier = Bundle(url: url)?.bundleIdentifier,
-                  !bundleIdentifier.isEmpty else {
+            guard pathExtension == "app" || pathExtension == "appex" else {
                 continue
             }
-            identifiers.insert(bundleIdentifier)
+            if let bundleIdentifier = Bundle(url: url)?.bundleIdentifier,
+               !bundleIdentifier.isEmpty {
+                identifiers.insert(bundleIdentifier)
+            }
+            for group in applicationGroupsProvider(url) {
+                groups.insert(group)
+            }
         }
 
-        return identifiers.sorted()
+        return (identifiers.sorted(), groups.sorted())
+    }
+
+    public static func readApplicationGroupIdentifiers(for bundleURL: URL) -> [String] {
+        var staticCode: SecStaticCode?
+        let createStatus = SecStaticCodeCreateWithPath(bundleURL as CFURL, [], &staticCode)
+        guard createStatus == errSecSuccess, let staticCode else {
+            return []
+        }
+
+        var signingInfo: CFDictionary?
+        let infoStatus = SecCodeCopySigningInformation(
+            staticCode,
+            SecCSFlags(rawValue: kSecCSSigningInformation),
+            &signingInfo
+        )
+        guard infoStatus == errSecSuccess,
+              let info = signingInfo as? [String: Any],
+              let entitlements = info[kSecCodeInfoEntitlementsDict as String] as? [String: Any],
+              let groups = entitlements["com.apple.security.application-groups"] as? [String] else {
+            return []
+        }
+
+        return groups
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
     }
 
     private func appendMatchingChildren(
@@ -437,31 +493,47 @@ public struct UninstallCandidateFinder: Sendable {
             return 0
         }
 
+        let sizeKeys: Set<URLResourceKey> = [
+            .totalFileAllocatedSizeKey,
+            .fileAllocatedSizeKey,
+            .fileSizeKey,
+            .isRegularFileKey,
+        ]
+
         if !isDirectory.boolValue {
-            let attributes = try? fileManager.attributesOfItem(atPath: url.path)
-            return attributes?[.size] as? Int64 ?? 0
+            guard let values = try? url.resourceValues(forKeys: sizeKeys) else {
+                return 0
+            }
+            return Self.allocatedDiskSize(from: values)
         }
 
         guard let enumerator = fileManager.enumerator(
             at: url,
-            includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
-            options: [.skipsHiddenFiles]
+            includingPropertiesForKeys: Array(sizeKeys),
+            options: []
         ) else {
             return 0
         }
 
         var total: Int64 = 0
         for case let fileURL as URL in enumerator {
-            let values = try? fileURL.resourceValues(forKeys: [
-                .fileSizeKey,
-                .isRegularFileKey,
-            ])
-            guard values?.isRegularFile == true else {
+            guard let values = try? fileURL.resourceValues(forKeys: sizeKeys),
+                  values.isRegularFile == true else {
                 continue
             }
-            total += Int64(values?.fileSize ?? 0)
+            total += Self.allocatedDiskSize(from: values)
         }
 
         return total
+    }
+
+    private static func allocatedDiskSize(from values: URLResourceValues) -> Int64 {
+        if let totalAllocated = values.totalFileAllocatedSize {
+            return Int64(totalAllocated)
+        }
+        if let allocated = values.fileAllocatedSize {
+            return Int64(allocated)
+        }
+        return Int64(values.fileSize ?? 0)
     }
 }

@@ -67,6 +67,8 @@ struct AppListView: View {
     var body: some View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .navigationTitle("AppMan")
+            .navigationSubtitle(selectedSection == .apps ? "所有应用程序" : "设置")
             .nativeToolbarBackground()
             .background(
                 SystemWindowConfigurator(
@@ -75,7 +77,7 @@ struct AppListView: View {
             )
             .searchable(text: $searchText, placement: .toolbar, prompt: "搜索 App")
             .toolbar {
-                ToolbarItemGroup(placement: .navigation) {
+                ToolbarItemGroup(placement: .principal) {
                     Button {
                         isShowingAppInfo = true
                     } label: {
@@ -96,13 +98,7 @@ struct AppListView: View {
                     }
                     .disabled(isBusy || selectedApp == nil)
                     .help("检查更新")
-                }
 
-                if #available(macOS 26.0, *) {
-                    ToolbarSpacer(.fixed, placement: .navigation)
-                }
-
-                ToolbarItemGroup(placement: .navigation) {
                     Menu {
                         Button("更新 App 列表") {
                             Task {
@@ -135,6 +131,10 @@ struct AppListView: View {
                     }
                     .disabled(isBusy || selectedApp == nil)
                     .help("卸载")
+                }
+
+                if #available(macOS 26.0, *) {
+                    ToolbarSpacer(.fixed, placement: .principal)
                 }
 
                 ToolbarItem(placement: .principal) {
@@ -1450,7 +1450,11 @@ private struct UninstallReviewDialog: View {
             }.value
 
             candidates = loadedCandidates
-            selectedCandidateIDs = Set(loadedCandidates.map(\.id))
+            selectedCandidateIDs = Set(
+                loadedCandidates
+                    .filter(\.isSelectedByDefault)
+                    .map(\.id)
+            )
         } catch {
             errorMessage = error.localizedDescription
         }
